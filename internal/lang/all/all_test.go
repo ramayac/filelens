@@ -11,8 +11,12 @@ import (
 	"github.com/ramayac/filelens/internal/lang/golang"
 	"github.com/ramayac/filelens/internal/lang/html"
 	"github.com/ramayac/filelens/internal/lang/json"
+	"github.com/ramayac/filelens/internal/lang/letlang"
+	"github.com/ramayac/filelens/internal/lang/m3u"
 	"github.com/ramayac/filelens/internal/lang/makefile"
 	"github.com/ramayac/filelens/internal/lang/markdown"
+	"github.com/ramayac/filelens/internal/lang/nfo"
+	"github.com/ramayac/filelens/internal/lang/srt"
 )
 
 func TestRegistryDetection(t *testing.T) {
@@ -31,6 +35,10 @@ func TestRegistryDetection(t *testing.T) {
 		".env":            "Env/Properties",
 		".env.production": "Env/Properties",
 		"app.properties":  "Env/Properties",
+		"album.m3u8":      "M3U Playlist",
+		"movie.srt":       "SRT Subtitles",
+		"release.nfo":     "NFO",
+		"notes.let":       "LET",
 		"notes.txt":       "Plain Text",
 	}
 	for file, want := range cases {
@@ -159,6 +167,41 @@ func TestMakefileDockerfileEnv(t *testing.T) {
 	s := string(masked)
 	if !strings.Contains(s, "APP_ENV=prod") || strings.Contains(s, "supersecret123") || strings.Contains(s, "hunter2") {
 		t.Errorf("unexpected env masking: %q", s)
+	}
+}
+
+func TestM3USRTNFOAndLET(t *testing.T) {
+	pl := m3u.New()
+	spans, _ := pl.LexLine([]byte("#EXTINF:215,Daft Punk - Voyager"), 0, nil)
+	if len(spans) < 3 || spans[0].Kind != lang.TkDirective {
+		t.Errorf("unexpected m3u spans: %+v", spans)
+	}
+	links := pl.FindLinks([]byte("01 - Voyager.flac"), 2)
+	if len(links) != 1 || links[0].Target != "01 - Voyager.flac" || links[0].External {
+		t.Errorf("unexpected m3u link: %+v", links)
+	}
+
+	sub := srt.New()
+	spans, _ = sub.LexLine([]byte("00:01:23,450 --> 00:01:26,000"), 0, nil)
+	if len(spans) != 3 || spans[1].Kind != lang.TkOperator {
+		t.Errorf("unexpected srt timestamp spans: %+v", spans)
+	}
+
+	nf := nfo.New()
+	// CP437 0xDB is '█' (full block)
+	decoded := string(nfo.DecodeCP437([]byte{0xdb, ' ', 'A'}))
+	if decoded != "█ A" {
+		t.Errorf("CP437 decode got %q, want %q", decoded, "█ A")
+	}
+	spans, _ = nf.LexLine([]byte("Release Date : 2026-12-04"), 0, nil)
+	if len(spans) < 2 || spans[0].Kind != lang.TkKey {
+		t.Errorf("unexpected nfo spans: %+v", spans)
+	}
+
+	lt := letlang.New()
+	spans, _ = lt.LexLine([]byte("[00:15.20] Hello world"), 0, nil)
+	if len(spans) < 2 || spans[0].Kind != lang.TkDirective {
+		t.Errorf("unexpected let spans: %+v", spans)
 	}
 }
 

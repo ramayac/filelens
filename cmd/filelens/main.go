@@ -19,6 +19,7 @@ import (
 	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/pager"
 	"github.com/ramayac/filelens/internal/term"
+	"github.com/ramayac/filelens/internal/torrent"
 )
 
 var (
@@ -186,6 +187,14 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			_ = listing.Close()
 			continue
 		}
+		if torrent.Sniff(path, head) {
+			if raw, err := os.ReadFile(path); err == nil {
+				if ti, err := torrent.Parse(raw); err == nil {
+					_, _ = os.Stdout.Write(torrent.RenderSummary(ti))
+					continue
+				}
+			}
+		}
 		if _, ok := audio.SniffFormat(path, head); ok {
 			info, err := meta.Extract(path, nil, reg)
 			if err == nil {
@@ -326,6 +335,18 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			return nil
 		}
 
+		// 3b. BitTorrent (.torrent)
+		if torrent.Sniff(curPath, head) {
+			raw, err := os.ReadFile(curPath)
+			if err != nil {
+				return err
+			}
+			if ti, err := torrent.Parse(raw); err == nil {
+				tBuf := buffer.FromBytes(curPath+" [torrent]", torrent.RenderSummary(ti))
+				return runPagerLoop(tty, curPath, 0, tBuf, tBuf, lang.Plain{}, cfg, reg, &history)
+			}
+		}
+
 		// 4. Text / Code / Gzip / Binary (hex dump)
 		buf, err := buffer.OpenFile(curPath)
 		if err != nil {
@@ -439,6 +460,14 @@ func runInteractiveFrom(tty *term.TTY, path string, startLine int, anchor string
 			metaLines = meta.FormatLines(mi)
 		}
 		return imageview.Run(tty, path, raw, metaLines, cfg)
+	}
+	if torrent.Sniff(path, head) {
+		if raw, err := os.ReadFile(path); err == nil {
+			if ti, err := torrent.Parse(raw); err == nil {
+				tBuf := buffer.FromBytes(path+" [torrent]", torrent.RenderSummary(ti))
+				return runPagerLoop(tty, path, 0, tBuf, tBuf, lang.Plain{}, cfg, reg, history)
+			}
+		}
 	}
 	buf, err := buffer.OpenFile(path)
 	if err != nil {

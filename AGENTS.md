@@ -36,7 +36,9 @@ internal/
   pager/                   # Viewport, scrolling, smartcase search, filter, live reload
   lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
     golang/ json/ markdown/ html/ csv/ makefile/ dockerfile/ env/
+    m3u/ srt/ nfo/ letlang/
     all/                   # Explicit language registry (no init() side effects)
+  torrent/                 # Zero-dep BitTorrent (.torrent) Bencode parser & summary
   nav/                     # Back/forward history stack + MD/HTML/Go import link resolver
   archive/                 # Read-only archive/zip Central Directory inspector + drill-down
   image/                   # Kitty Graphics + 24-bit TrueColor half-block renderer

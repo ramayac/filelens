@@ -22,6 +22,7 @@ import (
 	"github.com/ramayac/filelens/internal/buffer"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/torrent"
 	_ "golang.org/x/image/webp"
 )
 
@@ -94,6 +95,36 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 	if archive.IsISOAt(bytes.NewReader(data)) {
 		if listing, err := archive.FromISOBytes(path, data); err == nil {
 			return isoMetaInfo(path, fileSize, modTime, listing), nil
+		}
+	}
+
+	// 0b. BitTorrent (.torrent)
+	if torrent.Sniff(path, data) {
+		if ti, err := torrent.Parse(data); err == nil {
+			info.Format = "Torrent"
+			info.Properties["info_hash"] = ti.InfoHash
+			info.Properties["total_size"] = archive.HumanSize(uint64(max(ti.TotalSize, 0)))
+			info.Properties["files"] = strconv.Itoa(len(ti.Files))
+			if ti.PieceLength > 0 {
+				info.Properties["piece_length"] = archive.HumanSize(uint64(ti.PieceLength))
+				info.Properties["pieces"] = strconv.Itoa(ti.PieceCount)
+			}
+			if ti.Private {
+				info.Properties["private"] = "true"
+			}
+			if ti.Name != "" {
+				info.Tags["name"] = ti.Name
+			}
+			if ti.Announce != "" {
+				info.Tags["announce"] = ti.Announce
+			}
+			if ti.Comment != "" {
+				info.Tags["comment"] = ti.Comment
+			}
+			if ti.CreatedBy != "" {
+				info.Tags["created_by"] = ti.CreatedBy
+			}
+			return info, nil
 		}
 	}
 
