@@ -304,7 +304,7 @@ func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		footer := " Enter/→:open  u/←:parent  /:filter  s:sort  .:hidden  q:quit (read-only)"
+		footer := " Enter/→:open  Home/u/←:parent  /:filter  s:sort  .:hidden  q:quit (read-only)"
 		if filtering {
 			footer = "/" + filter + "_"
 		} else if statusMsg != "" {
@@ -408,11 +408,9 @@ func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
 			selected = max(selected-10, 0)
 		case term.KeyPgDn:
 			selected = min(selected+10, max(len(view)-1, 0))
-		case term.KeyHome:
-			selected = 0
 		case term.KeyEnd:
 			selected = max(len(view)-1, 0)
-		case term.KeyLeft, term.KeyBackspace:
+		case term.KeyLeft, term.KeyBackspace, term.KeyHome:
 			goParent()
 		case term.KeyRight, term.KeyEnter:
 			if res, done := openSelected(); done {

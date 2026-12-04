@@ -239,6 +239,29 @@ func TestE2EBrowseModeSiblingAndParentDir(t *testing.T) {
 	s.waitExit(2 * time.Second)
 }
 
+func TestE2EDirOpenJSONAndHomeBackToDir(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "config.json")
+	_ = os.WriteFile(jsonPath, []byte(`{"status":"home-nav-ok"}`+"\n"), 0o600)
+
+	// Open directory directly (like `fl .`)
+	s := startPTY(t, "--no-color", dir)
+	s.waitFor("DIR:", 2*time.Second)
+	s.waitFor("config.json", 2*time.Second)
+
+	// Press Enter to open config.json
+	s.send("\r")
+	s.waitFor("home-nav-ok", 2*time.Second)
+
+	// Press Home (\x1b[H) to return to the directory view
+	s.send("\x1b[H")
+	s.waitFor("DIR:", 2*time.Second)
+	s.waitFor("config.json", 2*time.Second)
+
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
 func TestE2EMetadataPaneAndCatModes(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()

@@ -108,8 +108,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.Mouse, "mouse", cfg.Mouse, "enable SGR mouse click/scroll")
 	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
 	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
-	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, u opens parent dir")
-	fs.BoolVar(&cfg.Browse, "browse", cfg.Browse, "browse mode: Left/Right step sibling files, u opens parent dir")
+	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
+	fs.BoolVar(&cfg.Browse, "browse", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
 	fs.BoolVar(&cfg.Upgrade, "upgrade", false, "self-upgrade to the latest verified GitHub release")
 	fs.BoolVar(&cfg.FromSource, "from-source", false, "with --upgrade, install from source via pinned go install")
 	fs.BoolVar(&cfg.RequireAttestation, "require-attestation", false, "with --upgrade, fail if build provenance attestation is unavailable")
@@ -220,7 +220,7 @@ Modes:
   --lines M-N        Pane mode: print 1-based line range M-N and exit
 
 Flags:
-  -b, --browse       Browse mode: Left/Right step sibling files, u opens parent dir
+  -b, --browse       Browse mode: Left/Right step sibling files, Home/u opens parent dir
   --upgrade          Self-upgrade to the latest verified GitHub release
   --from-source      With --upgrade, build from pinned release tag via go install
   --require-attestation  With --upgrade, fail if provenance attestation is unavailable

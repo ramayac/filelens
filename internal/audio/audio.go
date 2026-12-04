@@ -477,9 +477,12 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, err
 				if cfg.Browse {
 					return imageview.NavNextSibling, nil
 				}
-			case term.KeyUp:
+			case term.KeyUp, term.KeyHome:
 				if cfg.Browse {
 					return imageview.NavParentDir, nil
+				}
+				if ev.Kind == term.KeyHome {
+					return imageview.NavQuit, nil
 				}
 			case term.KeyRune:
 				if ev.Rune == 'q' {

@@ -361,7 +361,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		}
 
 		switch ev.Kind {
-		case term.KeyCtrlC, term.KeyEsc:
+		case term.KeyCtrlC, term.KeyEsc, term.KeyHome:
 			return nil
 		case term.KeyUp, term.KeyMouseWheelUp:
 			if selected > 0 {
@@ -375,8 +375,6 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			selected = max(selected-10, 0)
 		case term.KeyPgDn:
 			selected = min(selected+10, max(len(view)-1, 0))
-		case term.KeyHome:
-			selected = 0
 		case term.KeyEnd:
 			selected = max(len(view)-1, 0)
 		case term.KeyEnter:

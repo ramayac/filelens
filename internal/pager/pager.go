@@ -297,7 +297,7 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		} else {
 			hints := " q:quit /:search f:filter"
 			if p.cfg.Browse {
-				hints += " ◀/▶:sibling u:dir"
+				hints += " ◀/▶:sibling Home/u:dir"
 			}
 			if len(p.visibleLinks) > 0 {
 				hints += " Tab:links"
@@ -441,6 +441,12 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	case term.KeyPgDn, term.KeyCtrlD:
 		p.topLine += max(bodyH/2, 1)
 	case term.KeyHome:
+		if p.canBack {
+			return Result{Action: ActionBack, TopLine: p.topLine}, true
+		}
+		if p.cfg.Browse {
+			return Result{Action: ActionOpenParentDir, TopLine: p.topLine}, true
+		}
 		p.follow = false
 		p.topLine = 0
 	case term.KeyEnd:

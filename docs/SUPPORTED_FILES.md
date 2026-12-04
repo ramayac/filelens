@@ -31,4 +31,4 @@ FileLens (`fl`) is strictly **read-only** and auto-detects formats by filename, 
 | **Audio (MP3 / FLAC)** | `.mp3` (`ID3` / MPEG sync), `.flac` (`fLaC`) | Tag & stream info card with embedded cover art (`APIC` / `PICTURE`); never decodes or plays audio | Format, duration, sample rate, bit depth, channels, bitrate, cover art, ID3/Vorbis tags |
 | **BitTorrent** | `.torrent` (Bencode) | Formatted InfoHash, trackers, piece info, and full file tree (capped at 100k files) | SHA-1 InfoHash, total size, file count, piece length/count, announce, comment, creator |
 | **Other Binary** | Any file with NUL bytes in first 8 KB | Canonical 16-byte hex + ASCII dump (capped at 1 MiB) | Format (`Binary`), file size, mtime |
-| **Directories** | Any folder (`fl ./dir` or `u` in `-b` mode) | Read-only directory browser (`/` filter, `s` sort, `.` hidden files, `Enter`/`→` open, `u`/`←` parent) | Rejected safely by `ValidatePathMode` in `-m` |
+| **Directories** | Any folder (`fl ./dir`, or `Home`/`u` in `-b` mode) | Read-only directory browser (`/` filter, `s` sort, `.` hidden files, `Enter`/`→` open, `Home`/`u`/`←` parent) | Rejected safely by `ValidatePathMode` in `-m` |

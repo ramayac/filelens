@@ -91,6 +91,33 @@ func TestSoftWrapAndMultilineSlicePreservesState(t *testing.T) {
 	}
 }
 
+func TestHomeKeyNavigation(t *testing.T) {
+	buf := buffer.FromBytes("data.json", []byte("{\n  \"a\": 1\n}\n"))
+
+	// 1. In Browse Mode, Home returns to parent directory view
+	cfgBrowse := config.Default()
+	cfgBrowse.Browse = true
+	pBrowse := New(buf, golang.New(), cfgBrowse, Options{})
+	res, done := pBrowse.handleKey(term.KeyEvent{Kind: term.KeyHome}, 20)
+	if !done || res.Action != ActionOpenParentDir {
+		t.Errorf("Browse Mode Home: got (%+v, done=%v), want ActionOpenParentDir", res, done)
+	}
+
+	// 2. With history (CanBack=true), Home navigates back to previous page
+	pBack := New(buf, golang.New(), config.Default(), Options{CanBack: true})
+	res, done = pBack.handleKey(term.KeyEvent{Kind: term.KeyHome}, 20)
+	if !done || res.Action != ActionBack {
+		t.Errorf("CanBack Home: got (%+v, done=%v), want ActionBack", res, done)
+	}
+
+	// 3. Standalone single-file mode without history, Home jumps to line 0
+	pSolo := New(buf, golang.New(), config.Default(), Options{StartLine: 2})
+	res, done = pSolo.handleKey(term.KeyEvent{Kind: term.KeyHome}, 20)
+	if done || pSolo.topLine != 0 {
+		t.Errorf("Standalone Home: got (done=%v, topLine=%d), want (false, 0)", done, pSolo.topLine)
+	}
+}
+
 func TestSearchAndFilter(t *testing.T) {
 	buf := buffer.FromBytes("log.txt", []byte("INFO start\nERROR boom\nINFO ok\nERROR again\n"))
 	p := New(buf, golang.New(), config.Default(), Options{})

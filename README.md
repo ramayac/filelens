@@ -6,7 +6,7 @@ A fast, tiny, strictly read-only terminal file viewer and inspector written in G
 
 - **Fast Pager**: Read-only `mmap` for large files (≥ 4 MiB), streaming stdin (`cmd | fl`), transparent `.gz`, non-blocking `G` live reload (`tail -f` with live keyboard), smartcase `/` search, `f` line filtering, soft-wrap (`w`), and grapheme-safe emoji/CJK rendering.
 - **Modular Syntax Highlighting**: `.go`, `.json`/`.jsonl` (`p` pretty-print), `.md` (`v` Unicode Mermaid diagrams), `.html`/`.xml`, `.csv`/`.tsv` (`t` table align), `Makefile`, `Dockerfile`/`.dockerignore`, `.env`/`.properties` (`S` mask secrets), `.m3u`/`.m3u8`, `.srt`, `.nfo` (`c` CP437 art decode), and `.let`/`.lrc` — see [Supported Files](docs/SUPPORTED_FILES.md) for the full table.
-- **Link & Browse Navigation**: Follow Markdown, HTML, M3U, and Go import links (`Tab` → `Enter`, `Ctrl-O` back, `]` forward), or open Browse Mode (`-b` / `fl <dir>`) to step through sibling files with `←`/`→` and jump up to the parent folder with `u`.
+- **Link & Browse Navigation**: Follow Markdown, HTML, M3U, and Go import links (`Tab` → `Enter`, `Home`/`Ctrl-O` back, `]` forward), or open Browse Mode (`-b` / `fl <dir>`) to step through sibling files with `←`/`→` and return to the parent directory with `Home` or `u`.
 - **Inspectors (Strictly Read-Only)**:
   - **Archives**: `.zip` and ISO 9660 (`.iso`) browsers with in-memory `Enter` drill-down.
   - **Images**: PNG, JPEG, GIF, WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata toggle (`m`).
@@ -35,7 +35,7 @@ sudo make install
 
 ```bash
 fl main.go                  # Interactive pager with syntax highlighting
-fl -b photo1.jpg            # Browse mode: ←/→ step sibling files, u opens parent dir
+fl -b photo1.jpg            # Browse mode: ←/→ step sibling files, Home/u opens parent dir
 fl ./internal               # Read-only directory browser
 fl archive.zip              # Read-only zip / .iso inspector (Enter previews in-memory)
 fl song.flac                # Audio tags, stream info & embedded cover art
@@ -57,8 +57,8 @@ fl --upgrade                # Self-upgrade to the latest verified release
 | `/` / `n` / `N` | Smartcase search / next / previous match |
 | `f` | Filter visible lines by pattern |
 | `Tab` / `Enter` | Cycle and follow links (Markdown, HTML, Go imports, M3U) |
-| `Ctrl-O` / `[` / `]` | History back / forward |
-| `←` / `→`, `u` | In `-b` browse mode: prev/next sibling file, open parent dir |
+| `Home` / `Ctrl-O` / `[` / `]` | Back to previous page or directory view / history forward |
+| `←` / `→`, `Home` / `u` | In `-b` browse mode: prev/next sibling file, return to parent dir |
 | `l` / `w` | Toggle line numbers / soft-wrap |
 | `p` / `t` / `S` / `v` / `c` | Format toggles (JSON pretty, CSV table, `.env` mask, Mermaid, NFO CP437) |
 | `q` | Quit |

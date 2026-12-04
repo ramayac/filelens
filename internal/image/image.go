@@ -236,9 +236,12 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				if cfg.Browse {
 					return NavNextSibling, nil
 				}
-			case term.KeyUp:
+			case term.KeyUp, term.KeyHome:
 				if cfg.Browse {
 					return NavParentDir, nil
+				}
+				if ev.Kind == term.KeyHome {
+					return NavQuit, nil
 				}
 			case term.KeyRune:
 				switch ev.Rune {
