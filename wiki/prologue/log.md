@@ -20,3 +20,9 @@ Append-only timeline of wiki maintenance activity.
 - Upgraded `internal/lang/csv` to align Unicode box-drawing tables using `rivo/uniseg` display widths and enabled table view by default (`--csv-table`, toggle with `t`).
 - Added `internal/pdf` for pure-Go PDF text/metadata extraction and optional `pdftoppm`/`mutool` visual page rendering (`v` toggle).
 - Updated `wiki/prologue/repo-map.md`, `wiki/architectures/inspectors-and-navigation.md`, `README.md`, and `docs/SUPPORTED_FILES.md`.
+
+## [2026-12-04] ingest | Document v0.2.1–v0.2.2 fixes, scale modes, and install/upgrade runbook
+
+- Updated `wiki/architectures/inspectors-and-navigation.md` with CSV Unicode tables, PDF `pdfinfo`/`pdftotext` fallback, and `fit`/`wide`/`orig` (`z`) scale modes.
+- Updated `wiki/incidents/lessons-learned.md` with incidents 7 (Kitty aspect-ratio stretching) and 8 (AES/XRef PDF 1.7 fallback).
+- Added `wiki/operations/install-and-upgrade.md` covering installation, optional `poppler`/`mupdf` setup, clipboard copying, self-upgrade, and supply-chain hardening.

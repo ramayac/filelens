@@ -10,6 +10,7 @@ sources:
   - file: internal/term/term.go
   - file: internal/term/keys.go
   - file: internal/image/image.go
+  - file: internal/pdf/pdf.go
   - file: internal/buffer/buffer.go
   - file: internal/upgrade/upgrade.go
   - file: .github/workflows/release.yml
@@ -61,3 +62,14 @@ related:
 
 - **Symptom**: Release `v0.1.0` failed because GoReleaser `sboms:` shelled out to `syft` (not installed on `ubuntu-latest`), and `actions/attest-build-provenance` returns HTTP 403 on private repos under GitHub Free plans.
 - **Fix**: Simplified releases to `.tar.gz` archives + verified `checksums.txt` (`sha256sum -c checksums.txt`) for 64-bit Linux and macOS, removed `sboms:`/`nfpms:`, and gated `attest-build-provenance` with `if: github.event.repository.private == false`.
+
+## 7. Kitty Graphics Protocol Aspect-Ratio Stretching
+
+- **Symptom**: Portrait A4/Letter PDFs and images stretched horizontally across the full Ghostty window.
+- **Root Cause**: `EncodeKitty` passed both `c=<cols>` and `r=<rows>`. In Kitty Graphics Protocol, setting both parameters forces non-proportional stretching to fill the entire cell grid.
+- **Fix**: Implemented `EncodeKittyMode` with three scale modes cycled by `z`: `fit` (passes only `r=` for portrait or only `c=` for landscape), `wide` (passes only `c=`), and `orig` (omits both `c=` and `r=`).
+
+## 8. Modern and AES-Encrypted PDF 1.7 Fallback
+
+- **Symptom**: Opening an AES-encrypted PDF 1.7 caused the pure-Go parser (`dslipak/pdf`) to error, dropping into `[hex]` and silently disabling `v` visual mode. Missing `pdftoppm` on the local machine also produced no feedback on `v`.
+- **Fix**: Made `pdfview.Parse` return a valid fallback `Document` on parser errors, added `EnrichFromPoppler` (`pdfinfo` for page count/tags and `pdftotext` for AES text extraction), enabled `v` on all PDFs, and displayed a clear status-bar install hint when `pdftoppm`/`mutool` is absent.

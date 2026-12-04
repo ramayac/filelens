@@ -20,6 +20,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [operations/query.md](operations/query.md) | How to answer questions from the wiki first.
 - [operations/lint.md](operations/lint.md) | How to health-check and repair wiki drift.
 - [operations/release-and-testing.md](operations/release-and-testing.md) | TDD bug-fix workflow, verification commands, and hardened release runbook.
+- [operations/install-and-upgrade.md](operations/install-and-upgrade.md) | Installation, optional PDF tools, clipboard copying, self-upgrade, and hardening checklist.
 
 ## Architectures
 
