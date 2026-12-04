@@ -1,0 +1,82 @@
+# FileLens (`fl`)
+
+A fast, tiny, strictly read-only terminal file viewer and inspector written in Go — designed for 64-bit Linux and macOS.
+
+## Features
+
+- **Fast Pager**: Read-only `mmap` for large files (≥ 4 MiB), streaming stdin (`cmd | fl`), transparent `.gz`, non-blocking `G` live reload (`tail -f` with live keyboard), smartcase `/` search, `f` line filtering, soft-wrap (`w`), and grapheme-safe emoji/CJK rendering.
+- **Modular Syntax Highlighting**: `.go`, `.json`/`.jsonl` (`p` pretty-print), `.md` (`v` Unicode Mermaid diagrams), `.html`/`.xml`, `.csv`/`.tsv` (`t` table align), `Makefile`, `Dockerfile`/`.dockerignore`, `.env`/`.properties` (`S` mask secrets), `.m3u`/`.m3u8`, `.srt`, `.nfo` (`c` CP437 art decode), and `.let`/`.lrc`.
+- **Link & Browse Navigation**: Follow Markdown, HTML, M3U, and Go import links (`Tab` → `Enter`, `Ctrl-O` back, `]` forward), or open Browse Mode (`-b` / `fl <dir>`) to step through sibling files with `←`/`→` and jump up to the parent folder with `u`.
+- **Inspectors (Strictly Read-Only)**:
+  - **Archives**: `.zip` and ISO 9660 (`.iso`) browsers with in-memory `Enter` drill-down.
+  - **Images**: PNG, JPEG, GIF, WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata toggle (`m`).
+  - **Audio**: MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tags with embedded cover art (never decodes or plays audio).
+  - **BitTorrent**: `.torrent` Bencode inspector with SHA-1 InfoHash, trackers, and file list.
+  - **Binary**: Automatic canonical hex + ASCII dump fallback.
+- **Unified Metadata Mode (`-m` / `--json`)**: Instant `exiftool`/`mediainfo`-style summary for any file type, with JSON output for `jq`.
+- **Fail-Closed Self-Upgrade (`--upgrade`)**: Verifies SHA-256 `checksums.txt`, enforces semver downgrade protection, and atomically replaces the binary.
+
+## Install
+
+Download the `.deb`, `.rpm`, `.apk`, or `.tar.gz` package from [Releases](https://github.com/ramayac/filelens/releases) (installs `filelens` and the `fl` symlink):
+
+```bash
+# Debian / Ubuntu
+sudo dpkg -i filelens_0.1.0_linux_amd64.deb
+
+# Or build from source
+make build
+sudo make install
+```
+
+## Usage
+
+```bash
+fl main.go                  # Interactive pager with syntax highlighting
+fl -b photo1.jpg            # Browse mode: ←/→ step sibling files, u opens parent dir
+fl ./internal               # Read-only directory browser
+fl archive.zip              # Read-only zip / .iso inspector (Enter previews in-memory)
+fl song.flac                # Audio tags, stream info & embedded cover art
+fl -m photo.jpg             # Metadata-only summary (EXIF, dimensions, size)
+fl -m --json *.flac         # Machine-readable JSON metadata
+fl --lines 10-30 main.go    # Pane mode (1-based inclusive line range)
+fl --cat data.json          # Print highlighted output and exit
+cat app.log | fl            # Stream stdin into interactive pager
+fl --upgrade                # Self-upgrade to the latest verified release
+```
+
+## Keybindings
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k`, `↑` / `↓` | Scroll line down / up |
+| `Space` / `b`, `PgDn` / `PgUp` | Page down / up |
+| `g` / `G` | Top / bottom (`G` enables live follow mode) |
+| `/` / `n` / `N` | Smartcase search / next / previous match |
+| `f` | Filter visible lines by pattern |
+| `Tab` / `Enter` | Cycle and follow links (Markdown, HTML, Go imports, M3U) |
+| `Ctrl-O` / `[` / `]` | History back / forward |
+| `←` / `→`, `u` | In `-b` browse mode: prev/next sibling file, open parent dir |
+| `l` / `w` | Toggle line numbers / soft-wrap |
+| `p` / `t` / `S` / `v` / `c` | Format toggles (JSON pretty, CSV table, `.env` mask, Mermaid, NFO CP437) |
+| `q` | Quit |
+
+## Configuration (12-Factor)
+
+All settings are controlled via environment variables and CLI flags (flags take precedence):
+
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`.
+
+## Development
+
+```bash
+make help        # List all targets
+make test        # Run unit, snapshot, and PTY E2E tests
+make lint        # Run go vet and gofmt check
+make vuln        # Run govulncheck
+make fuzz        # Run FuzzParseArgs
+```
+
+## License
+
+[MIT](LICENSE)
