@@ -1,0 +1,61 @@
+package pdfview
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// buildMinimalPDF builds a valid 1-page PDF 1.4 document with Info metadata and plain text.
+func buildMinimalPDF(title, author, text string) []byte {
+	var buf bytes.Buffer
+	var offsets []int
+
+	buf.WriteString("%PDF-1.4\n")
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+
+	stream := fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	writeObj(4, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	writeObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	writeObj(6, fmt.Sprintf("<< /Title (%s) /Author (%s) >>", title, author))
+
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+	return buf.Bytes()
+}
+
+func TestSniffParseAndRenderPDF(t *testing.T) {
+	raw := buildMinimalPDF("FileLens Manual", "Rodrigo", "Hello from FileLens PDF!")
+	if !Sniff(raw) {
+		t.Fatal("expected Sniff=true")
+	}
+	if Sniff([]byte("not a pdf")) {
+		t.Fatal("expected Sniff=false for plain text")
+	}
+
+	doc, err := Parse("manual.pdf", raw)
+	if err != nil {
+		t.Fatalf("Parse PDF: %v", err)
+	}
+	if doc.Version != "1.4" || doc.NumPages != 1 {
+		t.Errorf("unexpected PDF header/pages: version=%q pages=%d", doc.Version, doc.NumPages)
+	}
+	if doc.Tags["Title"] != "FileLens Manual" || doc.Tags["Author"] != "Rodrigo" {
+		t.Errorf("unexpected PDF tags: %+v", doc.Tags)
+	}
+	rendered := string(RenderText(doc))
+	if !strings.Contains(rendered, "Hello from FileLens PDF!") || !strings.Contains(rendered, "Page 1 / 1") {
+		t.Errorf("unexpected rendered PDF text:\n%s", rendered)
+	}
+}

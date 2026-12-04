@@ -28,6 +28,7 @@ const (
 	ActionPrevSibling
 	ActionNextSibling
 	ActionOpenParentDir
+	ActionToggleVisual
 )
 
 // Result carries the exit Action and any follow-link target or current scroll position.
@@ -68,6 +69,7 @@ type Pager struct {
 	canBack      bool
 	canForward   bool
 	multiFile    bool
+	allowVisual  bool
 	siblingBadge string
 	kindBuf      []lang.TokenKind
 }
@@ -78,6 +80,7 @@ type Options struct {
 	CanBack      bool
 	CanForward   bool
 	MultiFile    bool
+	AllowVisual  bool
 	SiblingBadge string
 }
 
@@ -95,11 +98,14 @@ func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Opt
 		canBack:      opts.CanBack,
 		canForward:   opts.CanForward,
 		multiFile:    opts.MultiFile,
+		allowVisual:  opts.AllowVisual,
 		siblingBadge: opts.SiblingBadge,
 	}
-	// Auto-apply secret masking when --mask-secrets is set on an env/properties file.
-	if cfg.MaskSecrets {
-		if tr, ok := language.(lang.Transformer); ok && tr.ToggleKey() == 'S' {
+	// Auto-apply secret masking on .env files (--mask-secrets) and aligned tables on CSV/TSV (default on).
+	if tr, ok := language.(lang.Transformer); ok {
+		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
+			p.toggleTransform()
+		} else if cfg.CSVTable && tr.ToggleKey() == 't' {
 			p.toggleTransform()
 		}
 	}
@@ -545,6 +551,13 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case 'u':
 			if p.cfg.Browse {
 				return Result{Action: ActionOpenParentDir, TopLine: p.topLine}, true
+			}
+		case 'v':
+			if p.allowVisual {
+				return Result{Action: ActionToggleVisual, TopLine: p.topLine}, true
+			}
+			if tr, ok := p.lang.(lang.Transformer); ok && tr.ToggleKey() == 'v' {
+				p.toggleTransform()
 			}
 		default:
 			if tr, ok := p.lang.(lang.Transformer); ok && ev.Rune == tr.ToggleKey() {

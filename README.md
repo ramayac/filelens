@@ -11,6 +11,7 @@ A fast, tiny, strictly read-only terminal file viewer and inspector written in G
   - **Archives**: `.zip` and ISO 9660 (`.iso`) browsers with in-memory `Enter` drill-down.
   - **Images**: PNG, JPEG, GIF, WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata toggle (`m`).
   - **Audio**: MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tags with embedded cover art (never decodes or plays audio).
+  - **PDF**: Pure-Go page text and metadata extractor (`-m` / `--json`), plus optional `v` visual page rendering via `pdftoppm` or `mutool` through Kitty / TrueColor.
   - **BitTorrent**: `.torrent` Bencode inspector with SHA-1 InfoHash, trackers, and file list.
   - **Binary**: Automatic canonical hex + ASCII dump fallback.
 - **Unified Metadata Mode (`-m` / `--json`)**: Instant `exiftool`/`mediainfo`-style summary for any file type, with JSON output for `jq`.
@@ -67,7 +68,7 @@ fl --upgrade                # Self-upgrade to the latest verified release
 
 All settings are controlled via environment variables and CLI flags (flags take precedence):
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`.
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`.
 
 ## Development
 

@@ -140,9 +140,13 @@ func TestCSVTableTransform(t *testing.T) {
 	if len(spans) < 5 {
 		t.Fatalf("expected rainbow column spans, got %+v", spans)
 	}
-	out, err := c.Transform([]byte("name,val\nalice,1\nbob,200\n"))
-	if err != nil || !strings.Contains(string(out), "alice | 1") {
-		t.Errorf("unexpected aligned CSV: %q (err=%v)", out, err)
+	out, err := c.Transform([]byte("name,val\nalice 🚀,1\nbob,200\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "┌") || !strings.Contains(s, "├") || !strings.Contains(s, "└") || !strings.Contains(s, "│ alice 🚀 │ 1   │") {
+		t.Errorf("unexpected aligned Unicode CSV table:\n%s", s)
 	}
 }
 

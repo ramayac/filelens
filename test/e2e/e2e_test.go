@@ -364,4 +364,12 @@ func TestE2EMetadataPaneAndCatModes(t *testing.T) {
 	if err != nil || !strings.Contains(string(catOut), "piped-hello") {
 		t.Fatalf("piped --cat failed: %v\n%s", err, catOut)
 	}
+
+	// 4. CSV aligned Unicode table in --cat mode
+	csvPath := filepath.Join(dir, "items.csv")
+	_ = os.WriteFile(csvPath, []byte("item,qty\napple,10\nbanana,2\n"), 0o600)
+	csvOut, err := exec.Command(bin, "--no-color", "--cat", csvPath).CombinedOutput()
+	if err != nil || !strings.Contains(string(csvOut), "┌") || !strings.Contains(string(csvOut), "│ apple  │ 10  │") {
+		t.Fatalf("CSV aligned table --cat failed: %v\n%s", err, csvOut)
+	}
 }

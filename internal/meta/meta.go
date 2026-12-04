@@ -22,6 +22,7 @@ import (
 	"github.com/ramayac/filelens/internal/buffer"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
+	pdfview "github.com/ramayac/filelens/internal/pdf"
 	"github.com/ramayac/filelens/internal/torrent"
 	_ "golang.org/x/image/webp"
 )
@@ -123,6 +124,21 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 			}
 			if ti.CreatedBy != "" {
 				info.Tags["created_by"] = ti.CreatedBy
+			}
+			return info, nil
+		}
+	}
+
+	// 0c. PDF (%PDF-)
+	if pdfview.Sniff(data) {
+		if doc, err := pdfview.Parse(path, data); err == nil {
+			info.Format = "PDF"
+			info.Properties["pages"] = strconv.Itoa(doc.NumPages)
+			if doc.Version != "" {
+				info.Properties["pdf_version"] = doc.Version
+			}
+			for k, v := range doc.Tags {
+				info.Tags[k] = v
 			}
 			return info, nil
 		}

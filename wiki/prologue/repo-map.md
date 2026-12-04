@@ -31,6 +31,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `internal/archive/` — Read-only `.zip` and ISO 9660 (`.iso`) browsers with in-memory preview.
 - `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer.
 - `internal/audio/` — Pure-Go MP3 and FLAC tag, stream info, and embedded cover-art viewer.
+- `internal/pdf/` — Pure-Go PDF text and metadata extractor with optional `pdftoppm`/`mutool` visual page mode.
 - `internal/torrent/` — Pure-Go BitTorrent Bencode parser and SHA-1 InfoHash calculator.
 - `internal/meta/` — Unified `-m` / `--json` metadata extractor (JPEG EXIF, PNG chunks, audio, archives, torrents, text).
 - `internal/hex/` — Canonical 16-byte hex and ASCII dump formatter for binary files.

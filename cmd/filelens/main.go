@@ -20,6 +20,7 @@ import (
 	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/pager"
+	pdfview "github.com/ramayac/filelens/internal/pdf"
 	"github.com/ramayac/filelens/internal/term"
 	"github.com/ramayac/filelens/internal/torrent"
 	"github.com/ramayac/filelens/internal/upgrade"
@@ -201,6 +202,14 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			_ = listing.Close()
 			continue
 		}
+		if pdfview.Sniff(head) {
+			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
+				if doc, err := pdfview.Parse(path, raw); err == nil {
+					_, _ = os.Stdout.Write(pdfview.RenderText(doc))
+					continue
+				}
+			}
+		}
 		if torrent.Sniff(path, head) {
 			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
 				if ti, err := torrent.Parse(raw); err == nil {
@@ -248,10 +257,14 @@ func emitBuffer(buf *buffer.Buffer, cfg config.Config, reg *lang.Registry) int {
 	}
 	language := reg.Detect(buf.Name(), firstLine)
 
-	if cfg.MaskSecrets {
-		if tr, ok := language.(lang.Transformer); ok && tr.ToggleKey() == 'S' {
+	if tr, ok := language.(lang.Transformer); ok {
+		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
 			if masked, err := tr.Transform(buf.Bytes()); err == nil {
 				buf = buffer.FromBytes(buf.Name(), masked)
+			}
+		} else if cfg.CSVTable && tr.ToggleKey() == 't' {
+			if tbl, err := tr.Transform(buf.Bytes()); err == nil {
+				buf = buffer.FromBytes(buf.Name(), tbl)
 			}
 		}
 	}
@@ -388,11 +401,22 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		}
 
-		// 4. BitTorrent (.torrent), Text, Code, Gzip, or Binary (hex dump)
+		// 4. PDF, BitTorrent (.torrent), Text, Code, Gzip, or Binary (hex dump)
 		var origBuf, viewBuf *buffer.Buffer
 		var language lang.Language = lang.Plain{}
+		var pdfDoc *pdfview.Document
 
-		if torrent.Sniff(curPath, head) {
+		if pdfview.Sniff(head) {
+			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
+				if doc, err := pdfview.Parse(curPath, raw); err == nil {
+					pdfDoc = doc
+					origBuf = buffer.FromBytes(curPath+" [pdf]", pdfview.RenderText(doc))
+					viewBuf = origBuf
+				}
+			}
+		}
+
+		if origBuf == nil && torrent.Sniff(curPath, head) {
 			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
 				if ti, err := torrent.Parse(raw); err == nil {
 					origBuf = buffer.FromBytes(curPath+" [torrent]", torrent.RenderSummary(ti))
@@ -432,6 +456,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			CanBack:      history.CanBack(),
 			CanForward:   history.CanForward(),
 			MultiFile:    multiFile,
+			AllowVisual:  pdfDoc != nil && pdfview.VisualTool() != "",
 			SiblingBadge: sibBadge,
 		})
 		res, err := p.Run(tty)
@@ -481,6 +506,35 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if abs, err := filepath.Abs(curPath); err == nil {
 				curPath, startLine, anchor = filepath.Dir(abs), 0, ""
 			}
+		case pager.ActionToggleVisual:
+			if pdfDoc != nil {
+				vAct, err := pdfview.RunVisual(tty, curPath, pdfDoc, cfg)
+				if err != nil {
+					debugLog(cfg, "visual PDF error: %v", err)
+					startLine = res.TopLine
+					continue
+				}
+				switch vAct {
+				case pdfview.VisualSwitchToText:
+					startLine = res.TopLine
+				case pdfview.VisualPrevSibling:
+					if next, _, _, ok := fsnav.StepSibling(curPath, -1, false); ok {
+						curPath, startLine, anchor = next, 0, ""
+					}
+				case pdfview.VisualNextSibling:
+					if next, _, _, ok := fsnav.StepSibling(curPath, +1, false); ok {
+						curPath, startLine, anchor = next, 0, ""
+					}
+				case pdfview.VisualParentDir:
+					if abs, err := filepath.Abs(curPath); err == nil {
+						curPath, startLine, anchor = filepath.Dir(abs), 0, ""
+					}
+				default:
+					if !popOrExit(curPath, res.TopLine) {
+						return nil
+					}
+				}
+			}
 		default:
 			return nil
 		}
@@ -529,6 +583,13 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		}
 		_, err := imageview.Run(tty, name, data, metaLines, cfg)
 		return err
+	}
+	if pdfview.Sniff(data) {
+		if doc, err := pdfview.Parse(name, data); err == nil {
+			buf := buffer.FromBytes(name+" [pdf]", pdfview.RenderText(doc))
+			_, err := pager.New(buf, lang.Plain{}, cfg, pager.Options{CanBack: true}).Run(tty)
+			return err
+		}
 	}
 	if torrent.Sniff(name, data) {
 		if ti, err := torrent.Parse(data); err == nil {

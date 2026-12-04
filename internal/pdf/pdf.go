@@ -1,0 +1,335 @@
+package pdfview
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/dslipak/pdf"
+	"github.com/ramayac/filelens/internal/config"
+	imageview "github.com/ramayac/filelens/internal/image"
+	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/term"
+)
+
+const maxPDFTextPages = 500
+
+// Document holds extracted PDF metadata and per-page plain text.
+type Document struct {
+	Name      string
+	Version   string
+	NumPages  int
+	Tags      map[string]string
+	Pages     []string
+	Truncated bool
+}
+
+// Sniff reports whether head starts with the "%PDF-" magic header.
+func Sniff(head []byte) bool {
+	return len(head) >= 5 && bytes.HasPrefix(head, []byte("%PDF-"))
+}
+
+// Parse extracts PDF version, Info dictionary tags, page count, and per-page text in pure Go.
+// Recovers safely from malformed or unsupported PDFs without panicking.
+func Parse(name string, data []byte) (doc *Document, retErr error) {
+	if !Sniff(data) {
+		return nil, errors.New("not a PDF file")
+	}
+	doc = &Document{
+		Name: name,
+		Tags: make(map[string]string),
+	}
+
+	// Parse %PDF-x.y header version
+	if nl := bytes.IndexAny(data[:min(len(data), 32)], "\r\n"); nl > 5 {
+		doc.Version = strings.TrimSpace(string(data[5:nl]))
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = fmt.Errorf("malformed or unsupported PDF: %v", r)
+		}
+	}()
+
+	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return doc, fmt.Errorf("parse PDF: %w", err)
+	}
+
+	// Extract Info dictionary tags (Title, Author, Subject, Creator, Producer, Keywords)
+	info := reader.Trailer().Key("Info")
+	if !info.IsNull() {
+		for _, key := range []string{"Title", "Author", "Subject", "Creator", "Producer", "Keywords"} {
+			v := info.Key(key)
+			if !v.IsNull() {
+				if s := strings.TrimSpace(v.Text()); s != "" {
+					doc.Tags[key] = s
+				}
+			}
+		}
+	}
+
+	doc.NumPages = reader.NumPage()
+	limit := doc.NumPages
+	if limit > maxPDFTextPages {
+		limit = maxPDFTextPages
+		doc.Truncated = true
+	}
+
+	doc.Pages = make([]string, 0, limit)
+	for i := 1; i <= limit; i++ {
+		page := reader.Page(i)
+		if page.V.IsNull() {
+			doc.Pages = append(doc.Pages, "")
+			continue
+		}
+		txt, err := page.GetPlainText(nil)
+		if err != nil {
+			doc.Pages = append(doc.Pages, "")
+			continue
+		}
+		doc.Pages = append(doc.Pages, strings.TrimSpace(txt))
+	}
+	return doc, nil
+}
+
+// RenderText formats a parsed PDF into readable text pages for the pager and --cat mode.
+func RenderText(doc *Document) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "PDF:    %s", filepath.Base(doc.Name))
+	if doc.Version != "" {
+		fmt.Fprintf(&b, " (PDF %s)", doc.Version)
+	}
+	fmt.Fprintf(&b, " — %d page(s)\n", doc.NumPages)
+	for _, key := range []string{"Title", "Author", "Subject", "Creator"} {
+		if v := doc.Tags[key]; v != "" {
+			fmt.Fprintf(&b, "%-7s %s\n", key+":", v)
+		}
+	}
+	if tool := VisualTool(); tool != "" {
+		fmt.Fprintf(&b, "Visual: press 'v' to render pages via %s\n", tool)
+	}
+	b.WriteByte('\n')
+
+	hasText := false
+	for i, pageText := range doc.Pages {
+		fmt.Fprintf(&b, "── Page %d / %d ─────────────────────────────────────────\n", i+1, doc.NumPages)
+		if pageText != "" {
+			hasText = true
+			b.WriteString(pageText)
+			b.WriteByte('\n')
+		} else {
+			b.WriteString("(no extractable text on this page)\n")
+		}
+		b.WriteByte('\n')
+	}
+	if !hasText && doc.NumPages > 0 {
+		b.WriteString("Note: This PDF appears to be scanned or image-only.\n")
+		if VisualTool() == "" {
+			b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to render pages visually with 'v'.\n")
+		}
+	}
+	if doc.Truncated {
+		fmt.Fprintf(&b, "... truncated after %d of %d pages ...\n", maxPDFTextPages, doc.NumPages)
+	}
+	return b.Bytes()
+}
+
+// VisualTool returns "pdftoppm" or "mutool" if installed on $PATH, or "" otherwise.
+func VisualTool() string {
+	if _, err := exec.LookPath("pdftoppm"); err == nil {
+		return "pdftoppm"
+	}
+	if _, err := exec.LookPath("mutool"); err == nil {
+		return "mutool"
+	}
+	return ""
+}
+
+// RenderPagePNG renders a 1-based PDF page to PNG bytes using pdftoppm or mutool.
+func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
+	tool := VisualTool()
+	if tool == "" {
+		return nil, errors.New("install pdftoppm (poppler) or mutool (mupdf) for visual PDF mode")
+	}
+	tmpDir, err := os.MkdirTemp("", "filelens-pdf-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	pageStr := strconv.Itoa(page)
+	outPNG := filepath.Join(tmpDir, "page.png")
+
+	var cmd *exec.Cmd
+	if tool == "pdftoppm" {
+		prefix := filepath.Join(tmpDir, "page")
+		cmd = exec.Command("pdftoppm", "-png", "-r", "150", "-f", pageStr, "-l", pageStr, "-singlefile", pdfPath, prefix)
+	} else {
+		cmd = exec.Command("mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))
+	}
+	return os.ReadFile(outPNG)
+}
+
+// VisualAction indicates why RunVisual exited.
+type VisualAction uint8
+
+const (
+	VisualQuit VisualAction = iota
+	VisualSwitchToText
+	VisualPrevSibling
+	VisualNextSibling
+	VisualParentDir
+)
+
+// RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
+func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) (VisualAction, error) {
+	if doc.NumPages <= 0 {
+		return VisualSwitchToText, nil
+	}
+	theme := lang.GetTheme(cfg.Theme)
+	proto := imageview.DetectProtocol()
+	curPage := 1
+
+	if proto == imageview.ProtocolKitty && !cfg.NoColor {
+		defer func() {
+			_, _ = tty.Out().Write([]byte(imageview.KittyClearSeq))
+		}()
+	}
+
+	render := func() error {
+		w, h := tty.Size()
+		bodyH := max(h-1, 1)
+
+		pngBytes, err := RenderPagePNG(pdfPath, curPage)
+		if err != nil {
+			return err
+		}
+		img, _, err := image.Decode(bytes.NewReader(pngBytes))
+		if err != nil {
+			return err
+		}
+
+		scr := term.NewScreen(tty.Out())
+		scr.BeginFrame()
+		dst := scr.Buf()
+		if proto == imageview.ProtocolKitty && !cfg.NoColor {
+			dst.WriteString(imageview.KittyClearSeq)
+		}
+		dst.WriteString(term.ClearScreen)
+
+		if proto == imageview.ProtocolKitty && !cfg.NoColor {
+			if seq, err := imageview.EncodeKitty(img, w, bodyH); err == nil {
+				dst.WriteString(seq)
+			}
+			fmt.Fprintf(dst, "\x1b[%d;1H", h)
+		} else {
+			lines := imageview.RenderHalfBlock(img, w, bodyH)
+			for i := 0; i < bodyH; i++ {
+				if i < len(lines) {
+					dst.WriteString(lines[i])
+				}
+				dst.WriteString(term.ClearEOL)
+				dst.WriteString("\r\n")
+			}
+		}
+
+		if !cfg.NoColor {
+			dst.WriteString(theme.StatusBar)
+		}
+		hints := "n/p:page  v:text  q:quit"
+		if cfg.Browse {
+			hints = "n/p:page  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+		}
+		status := fmt.Sprintf(" %s [Page %d/%d] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, hints)
+		cut, used := term.SliceCols(status, 0, w)
+		dst.WriteString(cut)
+		if used < w {
+			dst.WriteString(strings.Repeat(" ", w-used))
+		}
+		if !cfg.NoColor {
+			dst.WriteString(term.Reset)
+		}
+		return scr.EndFrame()
+	}
+
+	if err := render(); err != nil {
+		return VisualSwitchToText, err
+	}
+
+	keyCh := tty.Keys()
+	resizeCh := tty.ResizeCh()
+	for {
+		select {
+		case <-resizeCh:
+			if err := render(); err != nil {
+				return VisualQuit, err
+			}
+		case ev, ok := <-keyCh:
+			if !ok {
+				return VisualQuit, nil
+			}
+			switch ev.Kind {
+			case term.KeyCtrlC, term.KeyEsc:
+				return VisualQuit, nil
+			case term.KeyPgDn, term.KeyDown:
+				if curPage < doc.NumPages {
+					curPage++
+				}
+			case term.KeyPgUp, term.KeyUp:
+				if curPage > 1 {
+					curPage--
+				}
+			case term.KeyLeft:
+				if cfg.Browse {
+					return VisualPrevSibling, nil
+				}
+			case term.KeyRight:
+				if cfg.Browse {
+					return VisualNextSibling, nil
+				}
+			case term.KeyHome:
+				if cfg.Browse {
+					return VisualParentDir, nil
+				}
+				return VisualQuit, nil
+			case term.KeyRune:
+				switch ev.Rune {
+				case 'q':
+					return VisualQuit, nil
+				case 'v':
+					return VisualSwitchToText, nil
+				case 'u':
+					if cfg.Browse {
+						return VisualParentDir, nil
+					}
+				case 'n', ' ', 'j':
+					if curPage < doc.NumPages {
+						curPage++
+					}
+				case 'p', 'b', 'k':
+					if curPage > 1 {
+						curPage--
+					}
+				case 'g':
+					curPage = 1
+				case 'G':
+					curPage = doc.NumPages
+				}
+			}
+			if err := render(); err != nil {
+				return VisualQuit, err
+			}
+		}
+	}
+}

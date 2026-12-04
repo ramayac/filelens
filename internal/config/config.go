@@ -29,6 +29,7 @@ type Config struct {
 	Mouse              bool
 	NoColor            bool
 	MaskSecrets        bool
+	CSVTable           bool
 	Browse             bool
 	Upgrade            bool
 	FromSource         bool
@@ -45,6 +46,7 @@ func Default() Config {
 	return Config{
 		LineNumbers: true,
 		Wrap:        false,
+		CSVTable:    true,
 		Theme:       "dark",
 		TabSize:     4,
 	}
@@ -85,6 +87,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if v := parseBoolEnv(getenv("FILELENS_BROWSE")); v != nil {
 		cfg.Browse = *v
 	}
+	if v := parseBoolEnv(getenv("FILELENS_CSV_TABLE")); v != nil {
+		cfg.CSVTable = *v
+	}
 
 	// 2. CLI flags
 	fs := flag.NewFlagSet("filelens", flag.ContinueOnError)
@@ -108,6 +113,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.Mouse, "mouse", cfg.Mouse, "enable SGR mouse click/scroll")
 	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
 	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
+	fs.BoolVar(&cfg.CSVTable, "csv-table", cfg.CSVTable, "open CSV/TSV files as aligned Unicode tables (default true)")
 	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
 	fs.BoolVar(&cfg.Browse, "browse", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
 	fs.BoolVar(&cfg.Upgrade, "upgrade", false, "self-upgrade to the latest verified GitHub release")

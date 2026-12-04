@@ -10,6 +10,7 @@ sources:
   - file: internal/archive/iso.go
   - file: internal/image/image.go
   - file: internal/audio/audio.go
+  - file: internal/pdf/pdf.go
   - file: internal/torrent/torrent.go
   - file: internal/meta/meta.go
   - file: internal/nav/nav.go
@@ -35,6 +36,7 @@ related:
 - **ISO 9660 (`internal/archive/iso.go`)**: Reads sector 16 (`CD001`) and walks directory sectors through `io.ReaderAt`. It never loads multi-GB `.iso` files into RAM and guards against directory loops (max depth 32, visited LBA set).
 - **Images (`internal/image/image.go`)**: Decodes PNG, JPEG, GIF, and WebP. Uses Kitty Graphics Protocol (`q=2` quiet mode) on Kitty, Ghostty, and WezTerm, or 24-bit TrueColor half-blocks (`▀`) everywhere else. Emits `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and exit.
 - **Audio (`internal/audio/audio.go`)**: Pure-Go MP3 (ID3v1/v2 + MPEG frame header) and FLAC (`STREAMINFO`, `VORBIS_COMMENT`, `PICTURE`) header parsers. Displays tags, stream properties, and embedded cover art without decoding or playing PCM audio.
+- **PDF (`internal/pdf/pdf.go`)**: Pure-Go parser (`dslipak/pdf`) with panic recovery extracts PDF version, Info dictionary tags, and per-page text (capped at 500 pages). When `pdftoppm` or `mutool` is on `$PATH`, pressing `v` renders pages visually through the Kitty / TrueColor image engine.
 - **BitTorrent (`internal/torrent/torrent.go`)**: Pure-Go Bencode parser (max nesting depth 64, max 100,000 files) that computes the SHA-1 InfoHash and lists trackers and files.
 - **Unified Metadata Mode (`internal/meta/meta.go`)**: `-m` / `--meta` (and `--json`) extracts structured properties and tags across audio, images (JPEG EXIF IFDs and PNG chunks), archives, torrents, and text files.
 
