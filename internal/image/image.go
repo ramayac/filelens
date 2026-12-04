@@ -163,7 +163,9 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		if showMeta {
 			for i := 0; i < bodyH && i < len(metaLines); i++ {
 				cut, _ := term.SliceCols(metaLines[i], 0, w)
-				dst.WriteString(cut + term.ClearEOL + "\r\n")
+				dst.WriteString(cut)
+				dst.WriteString(term.ClearEOL)
+				dst.WriteString("\r\n")
 			}
 			for i := len(metaLines); i < bodyH; i++ {
 				dst.WriteString(term.ClearEOL + "\r\n")

@@ -199,7 +199,9 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 				if firstChunk && p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
 					fl := p.visibleLinks[p.focusedLink]
 					if fl.Line == realLine && !p.cfg.NoColor {
-						dst.WriteString(" \x1b[7m→ " + fl.Target + "\x1b[0m")
+						dst.WriteString(" \x1b[7m→ ")
+						dst.WriteString(fl.Target)
+						dst.WriteString("\x1b[0m")
 					}
 				}
 				dst.WriteString(term.ClearEOL)
@@ -236,7 +238,9 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
 			fl := p.visibleLinks[p.focusedLink]
 			if fl.Line == realLine && !p.cfg.NoColor {
-				dst.WriteString(" \x1b[7m→ " + fl.Target + "\x1b[0m")
+				dst.WriteString(" \x1b[7m→ ")
+				dst.WriteString(fl.Target)
+				dst.WriteString("\x1b[0m")
 			}
 		}
 

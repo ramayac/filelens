@@ -421,7 +421,9 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, err
 		for row := 0; row < bodyH; row++ {
 			if len(artLines) > 0 {
 				if row < len(artLines) {
-					dst.WriteString(" " + artLines[row] + "  ")
+					dst.WriteByte(' ')
+					dst.WriteString(artLines[row])
+					dst.WriteString("  ")
 				} else {
 					dst.WriteString(strings.Repeat(" ", min(w/3, 30)+3))
 				}

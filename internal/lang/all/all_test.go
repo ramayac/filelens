@@ -229,7 +229,7 @@ func BenchmarkGolangLexLine(b *testing.B) {
 	var spans []lang.Span
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		spans, _ = g.LexLine(line, 0, spans[:0])
 	}
 }

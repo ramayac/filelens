@@ -160,7 +160,7 @@ func BenchmarkLineIndex(b *testing.B) {
 	data := bytes.Repeat([]byte("func main() { fmt.Println(\"hello filelens\") }\n"), 20000)
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		buf := FromBytes("bench.go", data)
 		if buf.LineCount() != 20000 {
 			b.Fatal("unexpected line count")

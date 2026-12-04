@@ -166,7 +166,9 @@ func renderFlowchartTD(b *strings.Builder, nodes map[string]*mermaidNode, order 
 		n := nodes[id]
 		boxLines := drawNodeBox(n)
 		for _, bl := range boxLines {
-			b.WriteString("  " + bl + "\n")
+			b.WriteString("  ")
+			b.WriteString(bl)
+			b.WriteByte('\n')
 		}
 		outs := outEdges[id]
 		if len(outs) == 1 && idx+1 < len(order) && outs[0].to == order[idx+1] {
@@ -213,7 +215,9 @@ func renderFlowchartLR(b *strings.Builder, nodes map[string]*mermaidNode, order 
 	}
 	for _, id := range order {
 		for _, l := range drawNodeBox(nodes[id]) {
-			b.WriteString("  " + l + "\n")
+			b.WriteString("  ")
+			b.WriteString(l)
+			b.WriteByte('\n')
 		}
 	}
 }
@@ -364,13 +368,30 @@ func renderSequence(lines []string) (string, bool) {
 		}
 		bw := len([]rune(lbl)) + 2
 		padR := max(colW-(bw+2), 1)
-		topRow.WriteString("┌" + strings.Repeat("─", bw) + "┐" + strings.Repeat(" ", padR))
-		midRow.WriteString("│ " + lbl + " │" + strings.Repeat(" ", padR))
-		botRow.WriteString("└" + strings.Repeat("─", bw) + "┘" + strings.Repeat(" ", padR))
+		padStr := strings.Repeat(" ", padR)
+		bar := strings.Repeat("─", bw)
+		topRow.WriteString("┌")
+		topRow.WriteString(bar)
+		topRow.WriteString("┐")
+		topRow.WriteString(padStr)
+		midRow.WriteString("│ ")
+		midRow.WriteString(lbl)
+		midRow.WriteString(" │")
+		midRow.WriteString(padStr)
+		botRow.WriteString("└")
+		botRow.WriteString(bar)
+		botRow.WriteString("┘")
+		botRow.WriteString(padStr)
 	}
-	b.WriteString("  " + strings.TrimRight(topRow.String(), " ") + "\n")
-	b.WriteString("  " + strings.TrimRight(midRow.String(), " ") + "\n")
-	b.WriteString("  " + strings.TrimRight(botRow.String(), " ") + "\n")
+	b.WriteString("  ")
+	b.WriteString(strings.TrimRight(topRow.String(), " "))
+	b.WriteByte('\n')
+	b.WriteString("  ")
+	b.WriteString(strings.TrimRight(midRow.String(), " "))
+	b.WriteByte('\n')
+	b.WriteString("  ")
+	b.WriteString(strings.TrimRight(botRow.String(), " "))
+	b.WriteByte('\n')
 
 	totalW := len(participants) * colW
 	center := func(idx int) int { return idx*colW + 4 }
@@ -402,7 +423,9 @@ func renderSequence(lines []string) (string, bool) {
 					lblRow[start+i] = r
 				}
 			}
-			b.WriteString("  " + strings.TrimRight(string(lblRow), " ") + "\n")
+			b.WriteString("  ")
+			b.WriteString(strings.TrimRight(string(lblRow), " "))
+			b.WriteByte('\n')
 		}
 
 		// Arrow row
@@ -426,10 +449,14 @@ func renderSequence(lines []string) (string, bool) {
 				arrRow[tc+1] = '◀'
 			}
 		}
-		b.WriteString("  " + strings.TrimRight(string(arrRow), " ") + "\n")
+		b.WriteString("  ")
+		b.WriteString(strings.TrimRight(string(arrRow), " "))
+		b.WriteByte('\n')
 	}
 
 	// Trailing lifeline
-	b.WriteString("  " + strings.TrimRight(string(makeLifeline()), " ") + "\n")
+	b.WriteString("  ")
+	b.WriteString(strings.TrimRight(string(makeLifeline()), " "))
+	b.WriteByte('\n')
 	return strings.TrimRight(b.String(), "\n"), true
 }
