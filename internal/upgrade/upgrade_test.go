@@ -68,10 +68,13 @@ func TestMatchAsset(t *testing.T) {
 func TestUpgradeSuccessAndChecksumMismatch(t *testing.T) {
 	origAtt := attestationVerifier
 	origVer := versionVerifier
+	origTok := tokenProvider
 	defer func() {
 		attestationVerifier = origAtt
 		versionVerifier = origVer
+		tokenProvider = origTok
 	}()
+	tokenProvider = func() string { return "" }
 	attestationVerifier = func(baseURL, assetPath string) (VerificationStatus, string, error) {
 		return StatusVerified, "stubbed", nil
 	}
@@ -109,6 +112,72 @@ func TestUpgradeSuccessAndChecksumMismatch(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(dest2); string(got) != "keep-old" {
 		t.Error("binary modified despite checksum mismatch")
+	}
+}
+
+func TestUpgradePrivateRepoWithToken(t *testing.T) {
+	origAtt := attestationVerifier
+	origVer := versionVerifier
+	origTok := tokenProvider
+	origAPI := apiBaseURL
+	defer func() {
+		attestationVerifier = origAtt
+		versionVerifier = origVer
+		tokenProvider = origTok
+		apiBaseURL = origAPI
+	}()
+
+	assetData := newTarGzAsset(t, []byte("private-new-bin"))
+	assetName := fmt.Sprintf("filelens_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	assetHash := sha256Hex(assetData)
+
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/ramayac/filelens/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-tok" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, `{"tag_name":"v0.2.0","assets":[{"name":"checksums.txt","url":"%s/assets/1"},{"name":%q,"url":"%s/assets/2"}]}`, srvURL, assetName, srvURL)
+	})
+	mux.HandleFunc("/assets/1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-tok" || r.Header.Get("Accept") != "application/octet-stream" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprintf(w, "%s  %s\n", assetHash, assetName)
+	})
+	mux.HandleFunc("/assets/2", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-tok" || r.Header.Get("Accept") != "application/octet-stream" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write(assetData)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	apiBaseURL = srv.URL
+	tokenProvider = func() string { return "secret-tok" }
+	attestationVerifier = func(baseURL, assetPath string) (VerificationStatus, string, error) {
+		return StatusUnavailable, "private repo", nil
+	}
+	versionVerifier = func(executablePath string) (string, error) {
+		return "filelens v0.2.0", nil
+	}
+
+	dest := filepath.Join(t.TempDir(), "filelens")
+	_ = os.WriteFile(dest, []byte("old-bin"), 0o755)
+	rep, err := runWithOptions(srv.URL, dest, Options{CurrentVersion: "v0.1.2"})
+	if err != nil {
+		t.Fatalf("private repo upgrade failed: %v", err)
+	}
+	if rep.ChecksumStatus != StatusVerified || rep.Tag != "v0.2.0" {
+		t.Errorf("unexpected report: %+v", rep)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "private-new-bin" {
+		t.Errorf("binary not updated: got %q", got)
 	}
 }
 

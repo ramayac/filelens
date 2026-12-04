@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,7 +44,35 @@ var (
 	maxDownloadSize  = int64(50 << 20)  // 50 MiB compressed
 	maxExtractedSize = int64(100 << 20) // 100 MiB expanded
 	repoURL          = "https://github.com/ramayac/filelens"
+	apiBaseURL       = "https://api.github.com"
 )
+
+// tokenProvider resolves a GitHub token for private repository releases
+// (GITHUB_TOKEN -> GH_TOKEN -> `gh auth token`). Injectable for tests.
+var tokenProvider = defaultTokenProvider
+
+func defaultTokenProvider() string {
+	if t := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); t != "" {
+		return t
+	}
+	if t := strings.TrimSpace(os.Getenv("GH_TOKEN")); t != "" {
+		return t
+	}
+	if ghPath, err := exec.LookPath("gh"); err == nil {
+		if out, err := exec.Command(ghPath, "auth", "token").Output(); err == nil {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	return ""
+}
+
+type ghRelease struct {
+	TagName string `json:"tag_name"`
+	Assets  []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	} `json:"assets"`
+}
 
 var versionVerifier = func(executablePath string) (string, error) {
 	out, err := exec.Command(executablePath, "--version").Output()
@@ -99,9 +128,25 @@ func runWithOptions(baseURL, executablePath string, opts Options) (*Verification
 	}
 
 	fmt.Fprintf(os.Stderr, "checking for latest release at %s...\n", baseURL)
-	tag, err := getLatestTag(baseURL)
+	token := tokenProvider()
+	var (
+		tag       string
+		apiAssets map[string]string
+		err       error
+	)
+	if token != "" && strings.HasPrefix(baseURL, "https://github.com/") {
+		tag, apiAssets, err = getLatestReleaseAPI(apiBaseURL, attestationRepo, token)
+	} else if token != "" && baseURL == apiBaseURL {
+		tag, apiAssets, err = getLatestReleaseAPI(apiBaseURL, attestationRepo, token)
+	} else {
+		tag, err = getLatestTag(baseURL)
+	}
 	if err != nil {
-		return report, fmt.Errorf("upgrade failed: could not resolve latest release tag: %w (no silent fallback; use --from-source to build with go install)", err)
+		hint := "no silent fallback; use --from-source to build with go install"
+		if token == "" && strings.Contains(err.Error(), "404") {
+			hint = "if this is a private repo, set GITHUB_TOKEN / GH_TOKEN or run `gh auth login`"
+		}
+		return report, fmt.Errorf("upgrade failed: could not resolve latest release tag: %w (%s)", err, hint)
 	}
 	report.Tag = tag
 	fmt.Fprintf(os.Stderr, "latest release version is %s\n", tag)
@@ -118,8 +163,13 @@ func runWithOptions(baseURL, executablePath string, opts Options) (*Verification
 	}
 
 	checksumsURL := fmt.Sprintf("%s/releases/download/%s/checksums.txt", baseURL, tag)
+	checksumsToken := ""
+	if apiURL, ok := apiAssets["checksums.txt"]; ok {
+		checksumsURL = apiURL
+		checksumsToken = token
+	}
 	fmt.Fprintf(os.Stderr, "fetching checksums from %s...\n", checksumsURL)
-	checksumsData, err := downloadBytes(checksumsURL)
+	checksumsData, err := downloadBytes(checksumsURL, checksumsToken)
 	if err != nil {
 		return report, fmt.Errorf("upgrade failed: could not download checksums.txt: %w (use --from-source to build from tag %s)", err, tag)
 	}
@@ -133,8 +183,13 @@ func runWithOptions(baseURL, executablePath string, opts Options) (*Verification
 	fmt.Fprintf(os.Stderr, "matched release asset: %s (expected sha256: %s)\n", assetName, expectedHash)
 
 	assetURL := fmt.Sprintf("%s/releases/download/%s/%s", baseURL, tag, assetName)
+	assetToken := ""
+	if apiURL, ok := apiAssets[assetName]; ok {
+		assetURL = apiURL
+		assetToken = token
+	}
 	fmt.Fprintf(os.Stderr, "downloading asset from %s...\n", assetURL)
-	tmpAsset, computedHash, err := downloadToTempFile(assetURL)
+	tmpAsset, computedHash, err := downloadToTempFile(assetURL, assetToken)
 	if err != nil {
 		return report, fmt.Errorf("upgrade failed: could not download release asset %s: %w", assetName, err)
 	}
@@ -178,6 +233,40 @@ func runWithOptions(baseURL, executablePath string, opts Options) (*Verification
 	report.InstalledVersion = verOut
 	fmt.Fprintf(os.Stderr, "upgraded to %s\n", verOut)
 	return report, nil
+}
+
+func getLatestReleaseAPI(apiBase, repo, token string) (string, map[string]string, error) {
+	url := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(apiBase, "/"), repo)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "filelens-upgrade")
+
+	resp, err := upgradeHTTPClient.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("GitHub API status: %d", resp.StatusCode)
+	}
+
+	var rel ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+		return "", nil, err
+	}
+	tag := strings.TrimSpace(rel.TagName)
+	if err := validateTag(tag); err != nil {
+		return "", nil, err
+	}
+	assets := make(map[string]string, len(rel.Assets))
+	for _, a := range rel.Assets {
+		assets[a.Name] = a.URL
+	}
+	return tag, assets, nil
 }
 
 func getLatestTag(baseURL string) (string, error) {
@@ -279,8 +368,25 @@ func checkNotDowngrade(current, tag string) error {
 	return nil
 }
 
-func downloadBytes(url string) ([]byte, error) {
-	resp, err := upgradeHTTPClient.Get(url)
+func newAssetRequest(url, token string) (*http.Request, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "filelens-upgrade")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/octet-stream")
+	}
+	return req, nil
+}
+
+func downloadBytes(url, token string) ([]byte, error) {
+	req, err := newAssetRequest(url, token)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := upgradeHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,8 +404,12 @@ func downloadBytes(url string) ([]byte, error) {
 	return data, nil
 }
 
-func downloadToTempFile(url string) (tmpPath string, sha256Hex string, err error) {
-	resp, err := upgradeHTTPClient.Get(url)
+func downloadToTempFile(url, token string) (tmpPath string, sha256Hex string, err error) {
+	req, err := newAssetRequest(url, token)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := upgradeHTTPClient.Do(req)
 	if err != nil {
 		return "", "", err
 	}
