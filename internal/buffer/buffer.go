@@ -31,6 +31,9 @@ const (
 	MaxGzipBytes = 64 * 1024 * 1024
 	// MaxNonRegularBytes caps reads from FIFOs / non-regular streams opened by path.
 	MaxNonRegularBytes = 64 * 1024 * 1024
+	// MmapThreshold uses read-only mmap only for files >= 4 MiB; smaller files are read
+	// into memory so in-place truncation (e.g. `> app.log`) can never trigger SIGBUS.
+	MmapThreshold = 4 * 1024 * 1024
 )
 
 // ValidatePathMode rejects directories, sockets, and device nodes (except /dev/null)
@@ -105,12 +108,14 @@ func OpenFile(path string) (*Buffer, error) {
 			return b, nil
 		}
 
-		mapped, err := unix.Mmap(int(f.Fd()), 0, int(size), unix.PROT_READ, unix.MAP_PRIVATE)
-		if err == nil {
-			b.data = mapped
-			b.mapped = true
-			b.buildIndexLocked(0)
-			return b, nil
+		if size >= MmapThreshold {
+			mapped, err := unix.Mmap(int(f.Fd()), 0, int(size), unix.PROT_READ, unix.MAP_PRIVATE)
+			if err == nil {
+				b.data = mapped
+				b.mapped = true
+				b.buildIndexLocked(0)
+				return b, nil
+			}
 		}
 	}
 
@@ -311,6 +316,13 @@ func (b *Buffer) Line(i int) []byte {
 	}
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
+	}
+	// While an async stdin stream is still appending, return an isolated copy
+	// so callers never alias b.data concurrently with append().
+	if !b.done {
+		cp := make([]byte, len(line))
+		copy(cp, line)
+		return cp
 	}
 	return line
 }
