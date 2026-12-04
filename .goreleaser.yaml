@@ -58,23 +58,6 @@ checksum:
   name_template: checksums.txt
   algorithm: sha256
 
-sboms:
-  - artifacts: archive
-    documents:
-      - "${artifact}.spdx.json"
-
-signs:
-  - cmd: cosign
-    certificate: "${artifact}.pem"
-    signature: "${artifact}.sig"
-    args:
-      - sign-blob
-      - "--output-certificate=${certificate}"
-      - "--output-signature=${signature}"
-      - "${artifact}"
-      - "--yes"
-    artifacts: checksum
-
 changelog:
   sort: asc
   filters:
