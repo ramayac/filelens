@@ -18,11 +18,13 @@ A fast, tiny, strictly read-only terminal file viewer and inspector written in G
 
 ## Install
 
-Download the `.deb`, `.rpm`, `.apk`, or `.tar.gz` package from [Releases](https://github.com/ramayac/filelens/releases) (installs `filelens` and the `fl` symlink):
+Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases):
 
 ```bash
-# Debian / Ubuntu
-sudo dpkg -i filelens_0.1.0_linux_amd64.deb
+# Example (Linux amd64)
+tar -xzf filelens_0.1.0_linux_amd64.tar.gz
+sudo install -m755 filelens /usr/local/bin/filelens
+sudo ln -sf /usr/local/bin/filelens /usr/local/bin/fl
 
 # Or build from source
 make build

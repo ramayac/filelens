@@ -5,7 +5,6 @@ project_name: filelens
 before:
   hooks:
     - go mod verify
-    - gzip -kf docs/filelens.1
 
 builds:
   - id: filelens
@@ -34,25 +33,6 @@ archives:
     files:
       - LICENSE
       - docs/filelens.1
-
-nfpms:
-  - id: packages
-    package_name: filelens
-    homepage: https://github.com/ramayac/filelens
-    maintainer: ramayac <ramayac@users.noreply.github.com>
-    description: Fast, tiny terminal file viewer (fl) with syntax highlighting, link navigation, image/audio/zip inspection, and metadata mode
-    license: MIT
-    formats:
-      - deb
-      - rpm
-      - apk
-    bindir: /usr/bin
-    contents:
-      - src: /usr/bin/filelens
-        dst: /usr/bin/fl
-        type: symlink
-      - src: ./docs/filelens.1.gz
-        dst: /usr/share/man/man1/filelens.1.gz
 
 checksum:
   name_template: checksums.txt
