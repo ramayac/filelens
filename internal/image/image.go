@@ -107,16 +107,62 @@ func RenderHalfBlock(img image.Image, maxCols, maxRows int) []string {
 	return lines
 }
 
+// ScaleMode controls how images and visual PDF pages are sized in the terminal.
+type ScaleMode uint8
+
+const (
+	ModeFit ScaleMode = iota
+	ModeWide
+	ModeOrig
+)
+
+func (m ScaleMode) String() string {
+	switch m {
+	case ModeWide:
+		return "wide"
+	case ModeOrig:
+		return "orig"
+	default:
+		return "fit"
+	}
+}
+
 // KittyClearSeq deletes all Kitty Graphics Protocol image placements quietly (q=2).
 const KittyClearSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
 
-// EncodeKitty encodes img as chunked Kitty Graphics Protocol PNG escape sequences (q=2 quiet mode).
+// EncodeKitty encodes img in default ModeFit using Kitty Graphics Protocol (q=2 quiet mode).
 func EncodeKitty(img image.Image, cols, rows int) (string, error) {
+	return EncodeKittyMode(img, cols, rows, ModeFit)
+}
+
+// EncodeKittyMode encodes img with exact aspect-ratio preservation:
+//   - ModeFit: constrains only r= (portrait) or only c= (landscape) so Kitty/Ghostty never stretches.
+//   - ModeWide: constrains only c= to fill terminal width proportionally.
+//   - ModeOrig: omits both c= and r= for native 1:1 pixel rendering.
+func EncodeKittyMode(img image.Image, cols, rows int, mode ScaleMode) (string, error) {
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, img); err != nil {
 		return "", err
 	}
 	encoded := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	sizeParams := ""
+	b := img.Bounds()
+	imgW, imgH := max(b.Dx(), 1), max(b.Dy(), 1)
+	switch mode {
+	case ModeFit:
+		// Terminal cells are ~2x taller than wide (cols vs rows*2 in pixel-equivalent units).
+		if float64(imgW)/float64(imgH) < float64(cols)/float64(max(rows*2, 1)) {
+			sizeParams = fmt.Sprintf("r=%d,", rows)
+		} else {
+			sizeParams = fmt.Sprintf("c=%d,", cols)
+		}
+	case ModeWide:
+		sizeParams = fmt.Sprintf("c=%d,", cols)
+	case ModeOrig:
+		sizeParams = ""
+	}
+
 	var out bytes.Buffer
 	const chunkSize = 4096
 	for i := 0; i < len(encoded); i += chunkSize {
@@ -126,7 +172,7 @@ func EncodeKitty(img image.Image, cols, rows int) (string, error) {
 			more = 0
 		}
 		if i == 0 {
-			fmt.Fprintf(&out, "\x1b_Ga=T,f=100,q=2,c=%d,r=%d,m=%d;%s\x1b\\", cols, rows, more, encoded[i:end])
+			fmt.Fprintf(&out, "\x1b_Ga=T,f=100,q=2,%sm=%d;%s\x1b\\", sizeParams, more, encoded[i:end])
 		} else {
 			fmt.Fprintf(&out, "\x1b_Gq=2,m=%d;%s\x1b\\", more, encoded[i:end])
 		}
@@ -153,6 +199,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
 	showMeta := false
+	scaleMode := ModeFit
 	zoom := 1.0
 
 	if proto == ProtocolKitty && !cfg.NoColor {
@@ -183,7 +230,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				dst.WriteString(term.ClearEOL + "\r\n")
 			}
 		} else if proto == ProtocolKitty && zoom == 1.0 && !cfg.NoColor {
-			if seq, err := EncodeKitty(img, w, bodyH); err == nil {
+			if seq, err := EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
 				dst.WriteString(seq)
 			}
 			fmt.Fprintf(dst, "\x1b[%d;1H", h)
@@ -209,12 +256,12 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			dst.WriteString(theme.StatusBar)
 		}
 		b := img.Bounds()
-		hints := "m:meta  +/-:zoom  q:quit"
+		hints := "z:size  m:meta  +/-:zoom  q:quit"
 		if cfg.Browse {
-			hints = "◀/▶:sibling  Home/u:dir  m:meta  +/-:zoom  q:quit"
+			hints = "◀/▶:sibling  Home/u:dir  z:size  m:meta  q:quit"
 		}
-		status := fmt.Sprintf(" %s (%s %dx%d) │ %s",
-			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), hints)
+		status := fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
+			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {
@@ -269,6 +316,9 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 					}
 				case 'm', 'i':
 					showMeta = !showMeta
+				case 'z':
+					scaleMode = (scaleMode + 1) % 3
+					zoom = 1.0
 				case '+', '=':
 					if zoom < 1.0 {
 						zoom = min(zoom+0.15, 1.0)

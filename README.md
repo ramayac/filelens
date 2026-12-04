@@ -79,7 +79,8 @@ fl --upgrade                # Self-upgrade to the latest verified release
 | `Home` / `Ctrl-O` / `[` / `]` | Back to previous page or directory view / history forward |
 | `←` / `→`, `Home` / `u` | In `-b` browse mode: prev/next sibling file, return to parent dir |
 | `l` / `w` | Toggle line numbers / soft-wrap |
-| `p` / `t` / `S` / `v` / `c` | Format toggles (JSON pretty, CSV table, `.env` mask, Mermaid, NFO CP437) |
+| `p` / `t` / `S` / `v` / `c` | Format toggles (JSON pretty, CSV table, `.env` mask, Mermaid/PDF visual, NFO CP437) |
+| `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |
 | `q` | Quit |
 
 ## Configuration (12-Factor)

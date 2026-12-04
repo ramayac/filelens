@@ -199,6 +199,26 @@ func EnrichFromPoppler(pdfPath string, doc *Document) {
 	if doc.NumPages == 0 && VisualTool() != "" {
 		doc.NumPages = 1
 	}
+	// If pure-Go text extraction failed (e.g. AES-encrypted PDF 1.7), fall back to pdftotext.
+	if len(doc.Pages) == 0 && doc.ParseErr != "" {
+		if pdftotextBin, err := exec.LookPath("pdftotext"); err == nil {
+			if rawTxt, err := exec.Command(pdftotextBin, pdfPath, "-").Output(); err == nil && len(bytes.TrimSpace(rawTxt)) > 0 {
+				rawPages := strings.Split(string(rawTxt), "\f")
+				for _, rp := range rawPages {
+					trimmed := strings.TrimSpace(rp)
+					if trimmed != "" {
+						doc.Pages = append(doc.Pages, trimmed)
+					}
+				}
+				if len(doc.Pages) > 0 {
+					doc.ParseErr = ""
+					if doc.NumPages < len(doc.Pages) {
+						doc.NumPages = len(doc.Pages)
+					}
+				}
+			}
+		}
+	}
 }
 
 // VisualTool returns "pdftoppm" or "mutool" if installed on $PATH, or "" otherwise.
@@ -258,6 +278,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	proto := imageview.DetectProtocol()
+	scaleMode := imageview.ModeFit
 	curPage := 1
 
 	if proto == imageview.ProtocolKitty && !cfg.NoColor {
@@ -288,7 +309,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		dst.WriteString(term.ClearScreen)
 
 		if proto == imageview.ProtocolKitty && !cfg.NoColor {
-			if seq, err := imageview.EncodeKitty(img, w, bodyH); err == nil {
+			if seq, err := imageview.EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
 				dst.WriteString(seq)
 			}
 			fmt.Fprintf(dst, "\x1b[%d;1H", h)
@@ -306,11 +327,11 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		hints := "n/p:page  v:text  q:quit"
+		hints := "n/p:page  z:size  v:text  q:quit"
 		if cfg.Browse {
-			hints = "n/p:page  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+			hints = "n/p:page  z:size  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
 		}
-		status := fmt.Sprintf(" %s [Page %d/%d] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, hints)
+		status := fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {
@@ -368,6 +389,8 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 					return VisualQuit, nil
 				case 'v':
 					return VisualSwitchToText, nil
+				case 'z':
+					scaleMode = (scaleMode + 1) % 3
 				case 'u':
 					if cfg.Browse {
 						return VisualParentDir, nil

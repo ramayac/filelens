@@ -39,3 +39,33 @@ func TestRenderHalfBlockAndKitty(t *testing.T) {
 		t.Errorf("expected Kitty sequence with q=2 quiet flag, got: %q err=%v", seq, err)
 	}
 }
+
+func TestEncodeKittyAspectRatioModes(t *testing.T) {
+	// Portrait Letter-ratio image (85x110) in a wide 100x30 terminal
+	portrait := image.NewRGBA(image.Rect(0, 0, 85, 110))
+
+	fitSeq, err := EncodeKittyMode(portrait, 100, 30, ModeFit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Portrait in a wide terminal is height-bound: must pass r=30 and NOT stretch c=100
+	if !strings.Contains(fitSeq, ",r=30,") || strings.Contains(fitSeq, ",c=100,") {
+		t.Errorf("ModeFit should constrain height only for portrait, got: %q", fitSeq)
+	}
+
+	wideSeq, err := EncodeKittyMode(portrait, 100, 30, ModeWide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(wideSeq, ",c=100,") || strings.Contains(wideSeq, ",r=") {
+		t.Errorf("ModeWide should constrain width only, got: %q", wideSeq)
+	}
+
+	origSeq, err := EncodeKittyMode(portrait, 100, 30, ModeOrig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(origSeq, ",c=") || strings.Contains(origSeq, ",r=") {
+		t.Errorf("ModeOrig should omit c= and r=, got: %q", origSeq)
+	}
+}
