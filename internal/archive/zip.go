@@ -321,7 +321,22 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		return err
 	}
 
-	for ev := range tty.Keys() {
+	keyCh := tty.Keys()
+	resizeCh := tty.ResizeCh()
+	for {
+		var ev term.KeyEvent
+		select {
+		case <-resizeCh:
+			if err := render(); err != nil {
+				return err
+			}
+			continue
+		case k, ok := <-keyCh:
+			if !ok {
+				return nil
+			}
+			ev = k
+		}
 		statusMsg = ""
 
 		if filtering {
@@ -331,9 +346,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			case term.KeyEnter:
 				filtering = false
 			case term.KeyBackspace:
-				if len(filter) > 0 {
-					filter = filter[:len(filter)-1]
-				}
+				filter = term.TrimLastRune(filter)
 				view = applyFilterAndSort()
 				selected, top = 0, 0
 			case term.KeyRune:
@@ -403,7 +416,6 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			return err
 		}
 	}
-	return nil
 }
 
 // HumanSize formats a byte count into a compact human-readable string.

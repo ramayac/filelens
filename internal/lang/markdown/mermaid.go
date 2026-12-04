@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 type mermaidNode struct {
@@ -169,8 +170,8 @@ func renderFlowchartTD(b *strings.Builder, nodes map[string]*mermaidNode, order 
 		}
 		outs := outEdges[id]
 		if len(outs) == 1 && idx+1 < len(order) && outs[0].to == order[idx+1] {
-			mid := len(boxLines[0])/2 + 2
-			pad := strings.Repeat(" ", max(mid-1, 2))
+			mid := utf8.RuneCountInString(boxLines[0])/2 + 2
+			pad := strings.Repeat(" ", max(mid, 2))
 			if outs[0].label != "" {
 				fmt.Fprintf(b, "%s│ %s\n", pad, outs[0].label)
 			} else {
@@ -219,10 +220,10 @@ func renderFlowchartLR(b *strings.Builder, nodes map[string]*mermaidNode, order 
 
 func drawNodeBox(n *mermaidNode) [3]string {
 	lbl := n.label
-	if len(lbl) > 40 {
-		lbl = lbl[:37] + "..."
+	if runes := []rune(lbl); len(runes) > 40 {
+		lbl = string(runes[:37]) + "..."
 	}
-	w := len([]rune(lbl)) + 2
+	w := utf8.RuneCountInString(lbl) + 2
 	if n.decision {
 		top := "╭" + strings.Repeat("─", w) + "╮"
 		mid := "◇ " + lbl + " ◇"

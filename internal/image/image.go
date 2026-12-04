@@ -201,27 +201,38 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	if err := render(); err != nil {
 		return err
 	}
-	for ev := range tty.Keys() {
-		switch ev.Kind {
-		case term.KeyCtrlC, term.KeyEsc:
-			return nil
-		case term.KeyRune:
-			switch ev.Rune {
-			case 'q':
+	keyCh := tty.Keys()
+	resizeCh := tty.ResizeCh()
+	for {
+		select {
+		case <-resizeCh:
+			if err := render(); err != nil {
+				return err
+			}
+		case ev, ok := <-keyCh:
+			if !ok {
 				return nil
-			case 'm', 'i':
-				showMeta = !showMeta
-			case '+', '=':
-				if zoom < 1.0 {
-					zoom = min(zoom+0.15, 1.0)
+			}
+			switch ev.Kind {
+			case term.KeyCtrlC, term.KeyEsc:
+				return nil
+			case term.KeyRune:
+				switch ev.Rune {
+				case 'q':
+					return nil
+				case 'm', 'i':
+					showMeta = !showMeta
+				case '+', '=':
+					if zoom < 1.0 {
+						zoom = min(zoom+0.15, 1.0)
+					}
+				case '-':
+					zoom = max(zoom-0.15, 0.25)
 				}
-			case '-':
-				zoom = max(zoom-0.15, 0.25)
+			}
+			if err := render(); err != nil {
+				return err
 			}
 		}
-		if err := render(); err != nil {
-			return err
-		}
 	}
-	return nil
 }

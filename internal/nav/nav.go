@@ -23,6 +23,12 @@ type History struct {
 	forward []Frame
 }
 
+// CanBack reports whether there is a previous frame on the back stack.
+func (h *History) CanBack() bool { return len(h.back) > 0 }
+
+// CanForward reports whether there is a frame on the forward stack.
+func (h *History) CanForward() bool { return len(h.forward) > 0 }
+
 // Push records the current frame before jumping to a new destination.
 func (h *History) Push(f Frame) {
 	h.back = append(h.back, f)

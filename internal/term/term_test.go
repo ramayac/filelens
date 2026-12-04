@@ -75,6 +75,22 @@ func TestParseKey(t *testing.T) {
 	}
 }
 
+func TestTrimLastRuneAndANSISlice(t *testing.T) {
+	if got := TrimLastRune("café🚀"); got != "café" {
+		t.Errorf("TrimLastRune emoji: got %q, want %q", got, "café")
+	}
+	if got := TrimLastRune("café"); got != "caf" {
+		t.Errorf("TrimLastRune accent: got %q, want %q", got, "caf")
+	}
+
+	// ANSI SGR codes must not consume display columns in SliceCols
+	colored := "\x1b[31mhello\x1b[0m world"
+	vis, used := SliceCols(colored, 0, 5)
+	if vis != "\x1b[31mhello" || used != 5 {
+		t.Errorf("ANSI SliceCols(0,5) = (%q, %d), want (\"\\x1b[31mhello\", 5)", vis, used)
+	}
+}
+
 func TestScreenFrame(t *testing.T) {
 	var out bytes.Buffer
 	s := NewScreen(&out)

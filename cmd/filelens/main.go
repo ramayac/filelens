@@ -98,7 +98,7 @@ func run(args []string) int {
 		return 0
 	}
 
-	if err := runInteractivePath(tty, cfg.Files[0], cfg, reg); err != nil {
+	if err := runInteractive(tty, cfg.Files, cfg, reg); err != nil {
 		tty.Restore()
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 		return 1
@@ -188,7 +188,7 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			continue
 		}
 		if torrent.Sniff(path, head) {
-			if raw, err := os.ReadFile(path); err == nil {
+			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
 				if ti, err := torrent.Parse(raw); err == nil {
 					_, _ = os.Stdout.Write(torrent.RenderSummary(ti))
 					continue
@@ -255,29 +255,48 @@ func emitBuffer(buf *buffer.Buffer, cfg config.Config, reg *lang.Registry) int {
 	return 0
 }
 
-func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, reg *lang.Registry) error {
+func debugLog(cfg config.Config, format string, args ...any) {
+	if cfg.Debug {
+		fmt.Fprintf(os.Stderr, "[filelens debug] "+format+"\n", args...)
+	}
+}
+
+func openArchive(path string, isZip bool) (*archive.Listing, error) {
+	if isZip {
+		return archive.Open(path)
+	}
+	return archive.OpenISO(path)
+}
+
+// runInteractive runs a single flat, non-recursive navigation loop across all file types
+// and CLI file arguments, backed by nav.History.
+func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.Registry) error {
 	var history nav.History
-	curPath := initialPath
+	fileIdx := 0
+	curPath := files[0]
 	startLine := 0
 	anchor := ""
+	multiFile := len(files) > 1
+
+	popOrExit := func(cur string, line int) bool {
+		if prev, ok := history.Back(nav.Frame{Path: cur, TopLine: line}); ok {
+			curPath, startLine, anchor = prev.Path, prev.TopLine, ""
+			return true
+		}
+		return false
+	}
 
 	for {
+		debugLog(cfg, "opening %s (line=%d anchor=%q)", curPath, startLine, anchor)
 		head, err := readHead(curPath, 8192)
 		if err != nil {
 			return err
 		}
 
 		// 1. Zip or ISO 9660 archive (read-only inspector with in-memory drill-down)
-		if archive.IsZip(head) || archive.IsISOFile(curPath) {
-			var (
-				listing *archive.Listing
-				err     error
-			)
-			if archive.IsZip(head) {
-				listing, err = archive.Open(curPath)
-			} else {
-				listing, err = archive.OpenISO(curPath)
-			}
+		isZip := archive.IsZip(head)
+		if isZip || archive.IsISOFile(curPath) {
+			listing, err := openArchive(curPath, isZip)
 			if err != nil {
 				return err
 			}
@@ -288,8 +307,7 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			if err != nil {
 				return err
 			}
-			if prev, ok := history.Back(nav.Frame{Path: curPath}); ok {
-				curPath, startLine, anchor = prev.Path, prev.TopLine, ""
+			if popOrExit(curPath, 0) {
 				continue
 			}
 			return nil
@@ -297,7 +315,7 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 
 		// 2. Audio (MP3 / FLAC tags + embedded cover art)
 		if _, ok := audio.SniffFormat(curPath, head); ok {
-			raw, err := os.ReadFile(curPath)
+			raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes)
 			if err != nil {
 				return err
 			}
@@ -308,8 +326,7 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			if err := audio.Run(tty, info, cfg); err != nil {
 				return err
 			}
-			if prev, ok := history.Back(nav.Frame{Path: curPath}); ok {
-				curPath, startLine, anchor = prev.Path, prev.TopLine, ""
+			if popOrExit(curPath, 0) {
 				continue
 			}
 			return nil
@@ -317,7 +334,7 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 
 		// 3. Image (Kitty / TrueColor half-block + EXIF/chunk metadata toggle)
 		if _, ok := imageview.SniffFormat(head); ok {
-			raw, err := os.ReadFile(curPath)
+			raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes)
 			if err != nil {
 				return err
 			}
@@ -328,40 +345,40 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			if err := imageview.Run(tty, curPath, raw, metaLines, cfg); err != nil {
 				return err
 			}
-			if prev, ok := history.Back(nav.Frame{Path: curPath}); ok {
-				curPath, startLine, anchor = prev.Path, prev.TopLine, ""
+			if popOrExit(curPath, 0) {
 				continue
 			}
 			return nil
 		}
 
-		// 3b. BitTorrent (.torrent)
+		// 4. BitTorrent (.torrent), Text, Code, Gzip, or Binary (hex dump)
+		var origBuf, viewBuf *buffer.Buffer
+		var language lang.Language = lang.Plain{}
+
 		if torrent.Sniff(curPath, head) {
-			raw, err := os.ReadFile(curPath)
-			if err != nil {
-				return err
-			}
-			if ti, err := torrent.Parse(raw); err == nil {
-				tBuf := buffer.FromBytes(curPath+" [torrent]", torrent.RenderSummary(ti))
-				return runPagerLoop(tty, curPath, 0, tBuf, tBuf, lang.Plain{}, cfg, reg, &history)
+			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
+				if ti, err := torrent.Parse(raw); err == nil {
+					origBuf = buffer.FromBytes(curPath+" [torrent]", torrent.RenderSummary(ti))
+					viewBuf = origBuf
+				}
 			}
 		}
 
-		// 4. Text / Code / Gzip / Binary (hex dump)
-		buf, err := buffer.OpenFile(curPath)
-		if err != nil {
-			return err
-		}
-		viewBuf := buf
-		var language lang.Language = lang.Plain{}
-		if buf.IsBinary() {
-			viewBuf = buffer.FromBytes(curPath+" [hex]", hex.Dump(buf.Bytes()))
-		} else {
-			var firstLine []byte
-			if buf.LineCount() > 0 {
-				firstLine = buf.Line(0)
+		if origBuf == nil {
+			origBuf, err = buffer.OpenFile(curPath)
+			if err != nil {
+				return err
 			}
-			language = reg.Detect(curPath, firstLine)
+			viewBuf = origBuf
+			if origBuf.IsBinary() {
+				viewBuf = buffer.FromBytes(curPath+" [hex]", hex.Dump(origBuf.Bytes()))
+			} else {
+				var firstLine []byte
+				if origBuf.LineCount() > 0 {
+					firstLine = origBuf.Line(0)
+				}
+				language = reg.Detect(curPath, firstLine)
+			}
 		}
 
 		if anchor != "" {
@@ -369,128 +386,61 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			anchor = ""
 		}
 
-		_, hasBack := history.Back(nav.Frame{})
-		// Restore peeked frame if we had one
-		canBack := false
-		if hasBack {
-			// Re-check cleanly without mutating: track via helper
-			canBack = true
-		}
-		// Undo the peek above: better to just track CanBack cleanly on history!
-		_ = canBack
-		_ = hasBack
-		return runPagerLoop(tty, curPath, startLine, buf, viewBuf, language, cfg, reg, &history)
-	}
-}
-
-func runPagerLoop(tty *term.TTY, curPath string, startLine int, origBuf, viewBuf *buffer.Buffer, language lang.Language, cfg config.Config, reg *lang.Registry, history *nav.History) error {
-	defer origBuf.Close()
-	p := pager.New(viewBuf, language, cfg, pager.Options{StartLine: startLine, CanBack: true})
-	res, err := p.Run(tty)
-	if err != nil {
-		return err
-	}
-	switch res.Action {
-	case pager.ActionFollowLink:
-		if target, ok := nav.ResolveLink(curPath, res.Link); ok {
-			history.Push(nav.Frame{Path: curPath, TopLine: res.TopLine})
-			_ = origBuf.Close()
-			return runInteractiveFrom(tty, target.Path, 0, target.Anchor, cfg, reg, history)
-		}
-		return runPagerLoop(tty, curPath, res.TopLine, origBuf, viewBuf, language, cfg, reg, history)
-	case pager.ActionBack:
-		if prev, ok := history.Back(nav.Frame{Path: curPath, TopLine: res.TopLine}); ok {
-			_ = origBuf.Close()
-			return runInteractiveFrom(tty, prev.Path, prev.TopLine, "", cfg, reg, history)
-		}
-		return nil
-	case pager.ActionForward:
-		if next, ok := history.Forward(nav.Frame{Path: curPath, TopLine: res.TopLine}); ok {
-			_ = origBuf.Close()
-			return runInteractiveFrom(tty, next.Path, next.TopLine, "", cfg, reg, history)
-		}
-		return runPagerLoop(tty, curPath, res.TopLine, origBuf, viewBuf, language, cfg, reg, history)
-	default:
-		return nil
-	}
-}
-
-func runInteractiveFrom(tty *term.TTY, path string, startLine int, anchor string, cfg config.Config, reg *lang.Registry, history *nav.History) error {
-	head, err := readHead(path, 8192)
-	if err != nil {
-		return err
-	}
-	if archive.IsZip(head) || archive.IsISOFile(path) {
-		var (
-			listing *archive.Listing
-			err     error
-		)
-		if archive.IsZip(head) {
-			listing, err = archive.Open(path)
-		} else {
-			listing, err = archive.OpenISO(path)
-		}
-		if err != nil {
-			return err
-		}
-		err = archive.Run(tty, listing, cfg, func(entryName string, entryData []byte) error {
-			return viewInMemory(tty, entryName, entryData, cfg, reg)
+		p := pager.New(viewBuf, language, cfg, pager.Options{
+			StartLine:  startLine,
+			CanBack:    history.CanBack(),
+			CanForward: history.CanForward(),
+			MultiFile:  multiFile,
 		})
-		_ = listing.Close()
-		return err
-	}
-	if _, ok := audio.SniffFormat(path, head); ok {
-		raw, err := os.ReadFile(path)
+		res, err := p.Run(tty)
+		_ = origBuf.Close()
 		if err != nil {
 			return err
 		}
-		info, err := audio.Parse(path, raw)
-		if err != nil {
-			return err
-		}
-		return audio.Run(tty, info, cfg)
-	}
-	if _, ok := imageview.SniffFormat(head); ok {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		var metaLines []string
-		if mi, err := meta.Extract(path, raw, reg); err == nil {
-			metaLines = meta.FormatLines(mi)
-		}
-		return imageview.Run(tty, path, raw, metaLines, cfg)
-	}
-	if torrent.Sniff(path, head) {
-		if raw, err := os.ReadFile(path); err == nil {
-			if ti, err := torrent.Parse(raw); err == nil {
-				tBuf := buffer.FromBytes(path+" [torrent]", torrent.RenderSummary(ti))
-				return runPagerLoop(tty, path, 0, tBuf, tBuf, lang.Plain{}, cfg, reg, history)
+
+		switch res.Action {
+		case pager.ActionFollowLink:
+			if target, ok := nav.ResolveLink(curPath, res.Link); ok {
+				history.Push(nav.Frame{Path: curPath, TopLine: res.TopLine})
+				curPath, startLine, anchor = target.Path, 0, target.Anchor
+			} else {
+				debugLog(cfg, "unresolved link %q from %s", res.Link.Target, curPath)
+				startLine = res.TopLine
 			}
+		case pager.ActionBack:
+			if !popOrExit(curPath, res.TopLine) {
+				return nil
+			}
+		case pager.ActionForward:
+			if next, ok := history.Forward(nav.Frame{Path: curPath, TopLine: res.TopLine}); ok {
+				curPath, startLine, anchor = next.Path, next.TopLine, ""
+			} else {
+				startLine = res.TopLine
+			}
+		case pager.ActionNextFile:
+			if multiFile {
+				fileIdx = (fileIdx + 1) % len(files)
+				curPath, startLine, anchor = files[fileIdx], 0, ""
+			}
+		case pager.ActionPrevFile:
+			if multiFile {
+				fileIdx = (fileIdx - 1 + len(files)) % len(files)
+				curPath, startLine, anchor = files[fileIdx], 0, ""
+			}
+		default:
+			return nil
 		}
 	}
-	buf, err := buffer.OpenFile(path)
-	if err != nil {
-		return err
-	}
-	viewBuf := buf
-	var language lang.Language = lang.Plain{}
-	if buf.IsBinary() {
-		viewBuf = buffer.FromBytes(path+" [hex]", hex.Dump(buf.Bytes()))
-	} else {
-		var firstLine []byte
-		if buf.LineCount() > 0 {
-			firstLine = buf.Line(0)
-		}
-		language = reg.Detect(path, firstLine)
-	}
-	if anchor != "" {
-		startLine = nav.FindHeadingLine(viewBuf, anchor)
-	}
-	return runPagerLoop(tty, path, startLine, buf, viewBuf, language, cfg, reg, history)
 }
 
 func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry) error {
+	if archive.IsZip(data) {
+		if listing, err := archive.FromBytes(name, data); err == nil {
+			return archive.Run(tty, listing, cfg, func(n string, d []byte) error {
+				return viewInMemory(tty, n, d, cfg, reg)
+			})
+		}
+	}
 	if _, ok := audio.SniffFormat(name, data); ok {
 		if info, err := audio.Parse(name, data); err == nil {
 			return audio.Run(tty, info, cfg)
@@ -503,6 +453,13 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		}
 		return imageview.Run(tty, name, data, metaLines, cfg)
 	}
+	if torrent.Sniff(name, data) {
+		if ti, err := torrent.Parse(data); err == nil {
+			buf := buffer.FromBytes(name+" [torrent]", torrent.RenderSummary(ti))
+			_, err := pager.New(buf, lang.Plain{}, cfg, pager.Options{CanBack: true}).Run(tty)
+			return err
+		}
+	}
 	buf := buffer.FromBytes(name, data)
 	var language lang.Language = lang.Plain{}
 	if buf.IsBinary() {
@@ -514,9 +471,24 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		}
 		language = reg.Detect(name, firstLine)
 	}
-	p := pager.New(buf, language, cfg, pager.Options{CanBack: true})
-	_, err := p.Run(tty)
+	_, err := pager.New(buf, language, cfg, pager.Options{CanBack: true}).Run(tty)
 	return err
+}
+
+func readFileBounded(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := buffer.ValidatePathMode(path, fi); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
 func readHead(path string, n int) ([]byte, error) {

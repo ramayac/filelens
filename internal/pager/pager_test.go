@@ -58,6 +58,39 @@ func TestDeterministicViewportSnapshot(t *testing.T) {
 	}
 }
 
+func TestSoftWrapAndMultilineSlicePreservesState(t *testing.T) {
+	// 1. Soft-wrap splits a long line across multiple rows
+	longLine := strings.Repeat("abcdefghij", 4) // 40 cols
+	buf := buffer.FromBytes("wrap.txt", []byte(longLine+"\n"))
+	cfg := config.Default()
+	cfg.NoColor = true
+	cfg.LineNumbers = false
+	cfg.Wrap = true
+	p := New(buf, golang.New(), cfg, Options{})
+	var frame bytes.Buffer
+	if err := p.RenderFrame(&frame, 20, 6); err != nil {
+		t.Fatal(err)
+	}
+	// Both halves of the wrapped line must appear in the 20-col viewport
+	if !strings.Contains(frame.String(), "abcdefghijabcdefghij\x1b[K\r\nabcdefghijabcdefghij") {
+		t.Errorf("expected soft-wrapped continuation row, got:\n%q", frame.String())
+	}
+
+	// 2. Long line inside a Go block comment keeps TkComment ANSI color when truncated
+	commentSrc := "/* open\n" + strings.Repeat("still inside block comment ", 5) + "\n*/\n"
+	cBuf := buffer.FromBytes("c.go", []byte(commentSrc))
+	cCfg := config.Default()
+	cCfg.LineNumbers = false
+	cp := New(cBuf, golang.New(), cCfg, Options{})
+	var cFrame bytes.Buffer
+	if err := cp.RenderFrame(&cFrame, 30, 6); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cFrame.String(), "\x1b[38;5;242mstill inside block comment") {
+		t.Errorf("expected multiline comment color on truncated line, got:\n%q", cFrame.String())
+	}
+}
+
 func TestSearchAndFilter(t *testing.T) {
 	buf := buffer.FromBytes("log.txt", []byte("INFO start\nERROR boom\nINFO ok\nERROR again\n"))
 	p := New(buf, golang.New(), config.Default(), Options{})

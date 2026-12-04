@@ -23,6 +23,8 @@ const (
 	ActionFollowLink
 	ActionBack
 	ActionForward
+	ActionNextFile
+	ActionPrevFile
 )
 
 // Result carries the exit Action and any follow-link target or current scroll position.
@@ -61,12 +63,17 @@ type Pager struct {
 	visibleLinks []lang.Link
 	focusedLink  int // index into visibleLinks, -1 when none
 	canBack      bool
+	canForward   bool
+	multiFile    bool
+	kindBuf      []lang.TokenKind
 }
 
 // Options configures an interactive Pager session.
 type Options struct {
-	StartLine int
-	CanBack   bool
+	StartLine  int
+	CanBack    bool
+	CanForward bool
+	MultiFile  bool
 }
 
 // New creates a Pager for buf and language.
@@ -81,6 +88,8 @@ func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Opt
 		topLine:     opts.StartLine,
 		focusedLink: -1,
 		canBack:     opts.CanBack,
+		canForward:  opts.CanForward,
+		multiFile:   opts.MultiFile,
 	}
 	// Auto-apply secret masking when --mask-secrets is set on an env/properties file.
 	if cfg.MaskSecrets {
@@ -131,9 +140,8 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		state = p.cache.StateAt(p.topLine, p.buf.Line)
 	}
 
-	renderedRows := 0
-	for row := 0; row < bodyH; row++ {
-		viewIdx := p.topLine + row
+	row := 0
+	for viewIdx := p.topLine; row < bodyH; viewIdx++ {
 		if viewIdx >= total {
 			dst.WriteString(term.ClearEOL)
 			if !p.cfg.NoColor {
@@ -144,7 +152,7 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 				dst.WriteString(term.Reset)
 			}
 			dst.WriteString("\r\n")
-			renderedRows++
+			row++
 			continue
 		}
 
@@ -154,10 +162,50 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		spans, state = p.lang.LexLine(safe, state, spans[:0])
 		matches := findMatches(safe, p.searchQuery)
 
-		var lineLinks []lang.Link
 		if hasLinks {
-			lineLinks = lf.FindLinks(safe, realLine)
-			p.visibleLinks = append(p.visibleLinks, lineLinks...)
+			p.visibleLinks = append(p.visibleLinks, lf.FindLinks(safe, realLine)...)
+		}
+
+		if p.cfg.Wrap {
+			safeStr := string(safe)
+			colOff := 0
+			firstChunk := true
+			for row < bodyH {
+				if p.cfg.LineNumbers {
+					if !p.cfg.NoColor {
+						dst.WriteString(p.theme.LineNum)
+					}
+					if firstChunk {
+						fmt.Fprintf(dst, "%*d │ ", gutterW-3, realLine+1)
+					} else {
+						fmt.Fprintf(dst, "%*s │ ", gutterW-3, "")
+					}
+					if !p.cfg.NoColor {
+						dst.WriteString(term.Reset)
+					}
+				}
+				vis, used, sByte, eByte := term.SliceColsRange(safeStr, colOff, textW)
+				if p.cfg.RawANSI {
+					dst.WriteString(vis)
+				} else {
+					p.kindBuf = writeHighlightedSlice(dst, safe, sByte, eByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
+				}
+				if firstChunk && p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+					fl := p.visibleLinks[p.focusedLink]
+					if fl.Line == realLine && !p.cfg.NoColor {
+						dst.WriteString(" \x1b[7m→ " + fl.Target + "\x1b[0m")
+					}
+				}
+				dst.WriteString(term.ClearEOL)
+				dst.WriteString("\r\n")
+				row++
+				firstChunk = false
+				if eByte >= len(safeStr) || used == 0 {
+					break
+				}
+				colOff += used
+			}
+			continue
 		}
 
 		if p.cfg.LineNumbers {
@@ -170,16 +218,12 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 			}
 		}
 
-		// Slice horizontally if not wrapping (grapheme-safe via rivo/uniseg).
-		visibleText, _ := term.SliceCols(string(safe), p.horizCol, textW)
-		if p.horizCol == 0 && len(visibleText) == len(safe) {
-			writeHighlighted(dst, safe, spans, matches, p.theme, p.cfg.NoColor, p.focusedLink)
+		// Grapheme- and ANSI-aware horizontal slice preserving full multiline lexer spans.
+		vis, _, sByte, eByte := term.SliceColsRange(string(safe), p.horizCol, textW)
+		if p.cfg.RawANSI {
+			dst.WriteString(vis)
 		} else {
-			// When horizontally sliced/truncated, render visible slice cleanly.
-			visBytes := []byte(visibleText)
-			visSpans, _ := p.lang.LexLine(visBytes, 0, spans[:0])
-			visMatches := findMatches(visBytes, p.searchQuery)
-			writeHighlighted(dst, visBytes, visSpans, visMatches, p.theme, p.cfg.NoColor, p.focusedLink)
+			p.kindBuf = writeHighlightedSlice(dst, safe, sByte, eByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
 		}
 
 		// Show focused link indicator if a link on this line is focused.
@@ -192,9 +236,8 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 
 		dst.WriteString(term.ClearEOL)
 		dst.WriteString("\r\n")
-		renderedRows++
+		row++
 	}
-	_ = renderedRows
 
 	// Render status bar on last row.
 	p.renderStatusBar(dst, w, bodyH)
@@ -357,9 +400,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			}
 			p.promptBuf = ""
 		case term.KeyBackspace:
-			if len(p.promptBuf) > 0 {
-				p.promptBuf = p.promptBuf[:len(p.promptBuf)-1]
-			}
+			p.promptBuf = term.TrimLastRune(p.promptBuf)
 		case term.KeyRune:
 			p.promptBuf += string(ev.Rune)
 		}
@@ -373,8 +414,6 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		if p.canBack {
 			return Result{Action: ActionBack, TopLine: p.topLine}, true
 		}
-	case term.KeyCtrlI:
-		return Result{Action: ActionForward, TopLine: p.topLine}, true
 	case term.KeyUp, term.KeyMouseWheelUp:
 		p.follow = false
 		p.topLine--
@@ -458,6 +497,22 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case 'N':
 			if p.searchQuery != "" && !p.jumpMatch(-1) {
 				p.statusMsg = "pattern not found"
+			}
+		case '[':
+			if p.canBack {
+				return Result{Action: ActionBack, TopLine: p.topLine}, true
+			}
+		case ']':
+			if p.canForward {
+				return Result{Action: ActionForward, TopLine: p.topLine}, true
+			}
+		case '}':
+			if p.multiFile {
+				return Result{Action: ActionNextFile, TopLine: p.topLine}, true
+			}
+		case '{':
+			if p.multiFile {
+				return Result{Action: ActionPrevFile, TopLine: p.topLine}, true
 			}
 		default:
 			if tr, ok := p.lang.(lang.Transformer); ok && ev.Rune == tr.ToggleKey() {

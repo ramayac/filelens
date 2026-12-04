@@ -28,7 +28,6 @@ const (
 	KeyCtrlD
 	KeyCtrlU
 	KeyCtrlO
-	KeyCtrlI
 	KeyMouseClick
 	KeyMouseWheelUp
 	KeyMouseWheelDown

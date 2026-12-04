@@ -39,6 +39,7 @@ func RenderRange(w io.Writer, buf *buffer.Buffer, language lang.Language, cfg co
 
 	gutterW := numDigits(endLine)
 	var spans []lang.Span
+	var kindBuf []lang.TokenKind
 	var out bytes.Buffer
 
 	for i := startLine - 1; i < endLine; i++ {
@@ -56,7 +57,7 @@ func RenderRange(w io.Writer, buf *buffer.Buffer, language lang.Language, cfg co
 				out.WriteString(term.Reset)
 			}
 		}
-		writeHighlighted(&out, safe, spans, nil, theme, cfg.NoColor, -1)
+		kindBuf = writeHighlightedSlice(&out, safe, 0, len(safe), spans, nil, theme, cfg.NoColor, kindBuf)
 		out.WriteByte('\n')
 		if _, err := w.Write(out.Bytes()); err != nil {
 			return err
@@ -65,59 +66,63 @@ func RenderRange(w io.Writer, buf *buffer.Buffer, language lang.Language, cfg co
 	return nil
 }
 
-// writeHighlighted renders line bytes applying syntax spans and optional search match overlays.
-func writeHighlighted(dst *bytes.Buffer, line []byte, spans []lang.Span, matches [][2]int, theme lang.Theme, noColor bool, focusedLinkIdx int) {
+// writeHighlightedSlice renders line[startByte:endByte] applying syntax spans and
+// search match overlays projected from full-line byte offsets. Reuses kindBuf so even
+// 1 MB minified lines only allocate/touch the visible viewport slice.
+func writeHighlightedSlice(dst *bytes.Buffer, line []byte, startByte, endByte int, spans []lang.Span, matches [][2]int, theme lang.Theme, noColor bool, kindBuf []lang.TokenKind) []lang.TokenKind {
+	if startByte < 0 {
+		startByte = 0
+	}
+	if endByte > len(line) {
+		endByte = len(line)
+	}
+	if startByte >= endByte {
+		return kindBuf
+	}
+	seg := line[startByte:endByte]
 	if noColor || (len(spans) == 0 && len(matches) == 0) {
-		dst.Write(line)
-		return
+		dst.Write(seg)
+		return kindBuf
 	}
 
-	// Build a compact per-byte style lookup for fast, exact overlap handling (matches always win).
-	n := len(line)
-	if n == 0 {
-		return
+	n := len(seg)
+	if cap(kindBuf) < n {
+		kindBuf = make([]lang.TokenKind, n)
+	} else {
+		kindBuf = kindBuf[:n]
+		clear(kindBuf)
 	}
-	kinds := make([]lang.TokenKind, n)
+
 	for _, sp := range spans {
-		s, e := sp.Start, sp.End
-		if s < 0 {
-			s = 0
-		}
-		if e > n {
-			e = n
-		}
+		s := max(sp.Start, startByte) - startByte
+		e := min(sp.End, endByte) - startByte
 		for i := s; i < e; i++ {
-			kinds[i] = sp.Kind
+			kindBuf[i] = sp.Kind
 		}
 	}
 	for _, m := range matches {
-		s, e := m[0], m[1]
-		if s < 0 {
-			s = 0
-		}
-		if e > n {
-			e = n
-		}
+		s := max(m[0], startByte) - startByte
+		e := min(m[1], endByte) - startByte
 		for i := s; i < e; i++ {
-			kinds[i] = lang.TkMatch
+			kindBuf[i] = lang.TkMatch
 		}
 	}
 
-	_ = focusedLinkIdx
 	cur := lang.TkPlain
 	segStart := 0
 	for i := 0; i < n; i++ {
-		if kinds[i] != cur {
+		if kindBuf[i] != cur {
 			if i > segStart {
-				emitSegment(dst, line[segStart:i], cur, theme)
+				emitSegment(dst, seg[segStart:i], cur, theme)
 			}
-			cur = kinds[i]
+			cur = kindBuf[i]
 			segStart = i
 		}
 	}
 	if n > segStart {
-		emitSegment(dst, line[segStart:n], cur, theme)
+		emitSegment(dst, seg[segStart:n], cur, theme)
 	}
+	return kindBuf
 }
 
 func emitSegment(dst *bytes.Buffer, seg []byte, kind lang.TokenKind, theme lang.Theme) {

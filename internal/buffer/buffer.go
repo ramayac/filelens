@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -43,7 +44,7 @@ func ValidatePathMode(path string, fi os.FileInfo) error {
 		return &os.PathError{Op: "open", Path: path, Err: unix.EOPNOTSUPP}
 	}
 	if mode&(os.ModeDevice|os.ModeCharDevice) != 0 {
-		if path == "/dev/null" {
+		if filepath.Clean(path) == "/dev/null" {
 			return nil
 		}
 		return &os.PathError{Op: "open", Path: path, Err: unix.EPERM}
@@ -61,7 +62,7 @@ func OpenFile(path string) (*Buffer, error) {
 	if err := ValidatePathMode(path, fi); err != nil {
 		return nil, err
 	}
-	if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+	if filepath.Clean(path) == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
 		return FromBytes(path, nil), nil
 	}
 

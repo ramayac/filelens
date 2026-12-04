@@ -452,10 +452,21 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) error {
 	if err := render(); err != nil {
 		return err
 	}
-	for ev := range tty.Keys() {
-		if ev.Kind == term.KeyCtrlC || ev.Kind == term.KeyEsc || (ev.Kind == term.KeyRune && ev.Rune == 'q') {
-			return nil
+	keyCh := tty.Keys()
+	resizeCh := tty.ResizeCh()
+	for {
+		select {
+		case <-resizeCh:
+			if err := render(); err != nil {
+				return err
+			}
+		case ev, ok := <-keyCh:
+			if !ok {
+				return nil
+			}
+			if ev.Kind == term.KeyCtrlC || ev.Kind == term.KeyEsc || (ev.Kind == term.KeyRune && ev.Rune == 'q') {
+				return nil
+			}
 		}
 	}
-	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"golang.org/x/sys/unix"
@@ -221,45 +222,104 @@ func DisplayWidth(s string) int {
 	return uniseg.StringWidth(s)
 }
 
-// SliceCols extracts the visible substring starting at terminal column startCol
-// for at most maxCols cells, never splitting a multi-codepoint grapheme cluster.
-func SliceCols(s string, startCol, maxCols int) (string, int) {
+// TrimLastRune removes the final UTF-8 rune from s without corrupting multi-byte characters.
+func TrimLastRune(s string) string {
+	if s == "" {
+		return ""
+	}
+	_, size := utf8.DecodeLastRuneInString(s)
+	return s[:len(s)-size]
+}
+
+// SliceColsRange extracts the visible substring starting at terminal column startCol
+// for at most maxCols cells, skipping CSI SGR (\x1b[...m) sequences so they do not
+// consume display width, and returns (visibleText, colsUsed, startByte, endByte).
+func SliceColsRange(s string, startCol, maxCols int) (string, int, int, int) {
 	if maxCols <= 0 || s == "" {
-		return "", 0
+		return "", 0, 0, 0
 	}
 	var out bytes.Buffer
 	col := 0
 	used := 0
-	gr := uniseg.NewGraphemes(s)
-	for gr.Next() {
-		w := gr.Width()
-		if w == 0 {
-			if col >= startCol && used > 0 {
-				out.WriteString(gr.Str())
+	startByte := -1
+	endByte := 0
+	i := 0
+	for i < len(s) {
+		// Pass through CSI SGR escape sequences without consuming display columns.
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
+				j++
 			}
-			continue
-		}
-		if col+w <= startCol {
-			col += w
-			continue
-		}
-		if col < startCol && col+w > startCol {
-			// A wide grapheme straddles startCol: pad with a space.
-			if used+1 <= maxCols {
-				out.WriteByte(' ')
-				used++
+			if j < len(s) && s[j] == 'm' {
+				if col >= startCol && used < maxCols {
+					out.WriteString(s[i : j+1])
+				}
+				i = j + 1
+				continue
 			}
+		}
+
+		// Decode next grapheme cluster up to the next ESC byte.
+		segEnd := i + 1
+		for segEnd < len(s) && s[segEnd] != 0x1b {
+			segEnd++
+		}
+		gr := uniseg.NewGraphemes(s[i:segEnd])
+		for gr.Next() {
+			gStr := gr.Str()
+			p0, p1 := gr.Positions()
+			gStart := i + p0
+			gEnd := i + p1
+			w := gr.Width()
+			if w == 0 {
+				if col >= startCol && used > 0 {
+					out.WriteString(gStr)
+					endByte = gEnd
+				}
+				continue
+			}
+			if col+w <= startCol {
+				col += w
+				continue
+			}
+			if col < startCol && col+w > startCol {
+				if used+1 <= maxCols {
+					out.WriteByte(' ')
+					used++
+				}
+				col += w
+				continue
+			}
+			if used+w > maxCols {
+				if startByte < 0 {
+					startByte = gStart
+					endByte = gStart
+				}
+				return out.String(), used, startByte, endByte
+			}
+			if startByte < 0 {
+				startByte = gStart
+			}
+			out.WriteString(gStr)
 			col += w
-			continue
+			used += w
+			endByte = gEnd
 		}
-		if used+w > maxCols {
-			break
-		}
-		out.WriteString(gr.Str())
-		col += w
-		used += w
+		i = segEnd
 	}
-	return out.String(), used
+	if startByte < 0 {
+		startByte = len(s)
+		endByte = len(s)
+	}
+	return out.String(), used, startByte, endByte
+}
+
+// SliceCols extracts the visible substring starting at terminal column startCol
+// for at most maxCols cells, never splitting a multi-codepoint grapheme cluster.
+func SliceCols(s string, startCol, maxCols int) (string, int) {
+	vis, used, _, _ := SliceColsRange(s, startCol, maxCols)
+	return vis, used
 }
 
 // ExpandTabs replaces '\t' bytes with spaces aligned to tabSize columns.
