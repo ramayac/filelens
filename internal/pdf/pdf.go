@@ -29,6 +29,7 @@ type Document struct {
 	Tags      map[string]string
 	Pages     []string
 	Truncated bool
+	ParseErr  string
 }
 
 // Sniff reports whether head starts with the "%PDF-" magic header.
@@ -54,13 +55,15 @@ func Parse(name string, data []byte) (doc *Document, retErr error) {
 
 	defer func() {
 		if r := recover(); r != nil {
-			retErr = fmt.Errorf("malformed or unsupported PDF: %v", r)
+			doc.ParseErr = fmt.Sprintf("pure-Go parser could not read this PDF (%v)", r)
+			retErr = nil
 		}
 	}()
 
 	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return doc, fmt.Errorf("parse PDF: %w", err)
+		doc.ParseErr = err.Error()
+		return doc, nil
 	}
 
 	// Extract Info dictionary tags (Title, Author, Subject, Creator, Producer, Keywords)
@@ -130,7 +133,14 @@ func RenderText(doc *Document) []byte {
 		}
 		b.WriteByte('\n')
 	}
-	if !hasText && doc.NumPages > 0 {
+	if doc.ParseErr != "" && len(doc.Pages) == 0 {
+		fmt.Fprintf(&b, "Note: Pure-Go text extraction could not parse this PDF (%s).\n", doc.ParseErr)
+		if tool := VisualTool(); tool != "" {
+			fmt.Fprintf(&b, "Press 'v' to view pages visually with %s.\n", tool)
+		} else {
+			b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to view pages visually with 'v'.\n")
+		}
+	} else if !hasText && doc.NumPages > 0 {
 		b.WriteString("Note: This PDF appears to be scanned or image-only.\n")
 		if VisualTool() == "" {
 			b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to render pages visually with 'v'.\n")
@@ -140,6 +150,55 @@ func RenderText(doc *Document) []byte {
 		fmt.Fprintf(&b, "... truncated after %d of %d pages ...\n", maxPDFTextPages, doc.NumPages)
 	}
 	return b.Bytes()
+}
+
+// EnrichFromPoppler uses `pdfinfo` (when installed) to fill page count and metadata
+// for modern PDFs (1.5–2.0 XRef streams) that the pure-Go parser cannot decode.
+func EnrichFromPoppler(pdfPath string, doc *Document) {
+	if doc == nil || pdfPath == "" {
+		return
+	}
+	if doc.NumPages > 0 && doc.ParseErr == "" {
+		return
+	}
+	pdfinfoBin, err := exec.LookPath("pdfinfo")
+	if err != nil {
+		if doc.NumPages == 0 && VisualTool() != "" {
+			doc.NumPages = 1
+		}
+		return
+	}
+	out, err := exec.Command(pdfinfoBin, pdfPath).Output()
+	if err != nil {
+		if doc.NumPages == 0 && VisualTool() != "" {
+			doc.NumPages = 1
+		}
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(line[:colon])
+		v := strings.TrimSpace(line[colon+1:])
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "Pages":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				doc.NumPages = n
+			}
+		case "Title", "Author", "Subject", "Creator", "Producer":
+			if doc.Tags[k] == "" {
+				doc.Tags[k] = v
+			}
+		}
+	}
+	if doc.NumPages == 0 && VisualTool() != "" {
+		doc.NumPages = 1
+	}
 }
 
 // VisualTool returns "pdftoppm" or "mutool" if installed on $PATH, or "" otherwise.

@@ -323,6 +323,86 @@ func TestE2EDirOpenImageBrowseLeftRightAndHomeBackToDir(t *testing.T) {
 	s.waitExit(2 * time.Second)
 }
 
+func TestE2EPDFVisualToggleWithPdftoppm(t *testing.T) {
+	if _, err := exec.LookPath("pdftoppm"); err != nil {
+		t.Skip("pdftoppm not installed")
+	}
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "doc.pdf")
+
+	// Minimal valid 1-page PDF 1.4
+	var pb bytes.Buffer
+	var offs []int
+	pb.WriteString("%PDF-1.4\n")
+	writeObj := func(num int, body string) {
+		offs = append(offs, pb.Len())
+		pb.WriteString(strings.Join([]string{
+			strings.TrimSpace(strings.ReplaceAll("N 0 obj", "N", string(rune('0'+num)))),
+			body,
+			"endobj\n",
+		}, "\n"))
+	}
+	stream := "BT /F1 12 Tf 72 720 Td (E2E_PDF_TEXT_OK) Tj ET"
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	writeObj(4, "<< /Length 47 >>\nstream\n"+stream+"\nendstream")
+	writeObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	xref := pb.Len()
+	pb.WriteString("xref\n0 6\n0000000000 65535 f \n")
+	for _, o := range offs {
+		pb.WriteString(strings.ReplaceAll("0000000000", "0000000000", "") + "")
+		_ = o
+	}
+	// Simpler: reuse exact fixed-width format via fmt
+	_ = xref
+	pdfRaw := "%PDF-1.4\n" +
+		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n" +
+		"4 0 obj\n<< /Length 47 >>\nstream\n" + stream + "\nendstream\nendobj\n" +
+		"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n" +
+		"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+	_ = os.WriteFile(pdfPath, []byte(pdfRaw), 0o600)
+
+	bin := buildBinary(t)
+	cmd := exec.Command(bin, pdfPath)
+	cmd.Env = append(os.Environ(), "TERM=xterm-ghostty")
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("pty.StartWithSize: %v", err)
+	}
+	s := &ptySession{t: t, cmd: cmd, f: ptmx}
+	go func() {
+		tmp := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(tmp)
+			if n > 0 {
+				s.mu.Lock()
+				s.buf.Write(tmp[:n])
+				s.mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// Verify PDF opens in text mode with v:visual hint
+	s.waitFor("v:visual", 2*time.Second)
+
+	// Press 'v' to switch to visual Kitty mode via pdftoppm
+	s.send("v")
+	s.waitFor("\x1b_Ga=T,f=100,q=2,", 4*time.Second)
+
+	// Press 'v' again to return to text mode (must clear Kitty placement)
+	s.send("v")
+	s.waitFor("\x1b_Ga=d,d=A,q=2\x1b\\", 2*time.Second)
+
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
 func TestE2EMetadataPaneAndCatModes(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()

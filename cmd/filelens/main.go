@@ -303,6 +303,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	curPath := files[0]
 	startLine := 0
 	anchor := ""
+	statusMsg := ""
 	multiFile := len(files) > 1
 
 	popOrExit := func(cur string, line int) bool {
@@ -409,6 +410,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		if pdfview.Sniff(head) {
 			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
 				if doc, err := pdfview.Parse(curPath, raw); err == nil {
+					pdfview.EnrichFromPoppler(curPath, doc)
 					pdfDoc = doc
 					origBuf = buffer.FromBytes(curPath+" [pdf]", pdfview.RenderText(doc))
 					viewBuf = origBuf
@@ -452,13 +454,15 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			sibBadge = fsnav.SiblingBadge(curPath, false)
 		}
 		p := pager.New(viewBuf, language, cfg, pager.Options{
-			StartLine:    startLine,
-			CanBack:      history.CanBack(),
-			CanForward:   history.CanForward(),
-			MultiFile:    multiFile,
-			AllowVisual:  pdfDoc != nil && pdfview.VisualTool() != "",
-			SiblingBadge: sibBadge,
+			StartLine:     startLine,
+			CanBack:       history.CanBack(),
+			CanForward:    history.CanForward(),
+			MultiFile:     multiFile,
+			AllowVisual:   pdfDoc != nil,
+			SiblingBadge:  sibBadge,
+			InitialStatus: statusMsg,
 		})
+		statusMsg = ""
 		res, err := p.Run(tty)
 		_ = origBuf.Close()
 		if err != nil {
@@ -508,9 +512,15 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			}
 		case pager.ActionToggleVisual:
 			if pdfDoc != nil {
+				if pdfview.VisualTool() == "" {
+					statusMsg = "visual PDF requires pdftoppm (brew install poppler) or mutool"
+					startLine = res.TopLine
+					continue
+				}
 				vAct, err := pdfview.RunVisual(tty, curPath, pdfDoc, cfg)
 				if err != nil {
 					debugLog(cfg, "visual PDF error: %v", err)
+					statusMsg = "visual PDF error: " + err.Error()
 					startLine = res.TopLine
 					continue
 				}

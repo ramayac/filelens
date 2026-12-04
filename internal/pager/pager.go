@@ -76,12 +76,13 @@ type Pager struct {
 
 // Options configures an interactive Pager session.
 type Options struct {
-	StartLine    int
-	CanBack      bool
-	CanForward   bool
-	MultiFile    bool
-	AllowVisual  bool
-	SiblingBadge string
+	StartLine     int
+	CanBack       bool
+	CanForward    bool
+	MultiFile     bool
+	AllowVisual   bool
+	SiblingBadge  string
+	InitialStatus string
 }
 
 // New creates a Pager for buf and language.
@@ -100,6 +101,7 @@ func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Opt
 		multiFile:    opts.MultiFile,
 		allowVisual:  opts.AllowVisual,
 		siblingBadge: opts.SiblingBadge,
+		statusMsg:    opts.InitialStatus,
 	}
 	// Auto-apply secret masking on .env files (--mask-secrets) and aligned tables on CSV/TSV (default on).
 	if tr, ok := language.(lang.Transformer); ok {
@@ -302,6 +304,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			status = " " + p.statusMsg
 		} else {
 			hints := " q:quit /:search f:filter"
+			if p.allowVisual {
+				hints += " v:visual"
+			}
 			if p.cfg.Browse {
 				hints += " ◀/▶:sibling Home/u:dir"
 			}

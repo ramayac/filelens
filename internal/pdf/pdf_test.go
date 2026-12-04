@@ -81,3 +81,16 @@ func TestRenderPagePNGWithVisualTool(t *testing.T) {
 		t.Fatalf("expected valid PNG image, got format=%q %dx%d err=%v", format, cfg.Width, cfg.Height, err)
 	}
 }
+
+func TestParseFallbackOnUnsupportedPDF(t *testing.T) {
+	// A PDF 1.7 header with a body dslipak/pdf cannot parse should still return a usable Document
+	// (never drop to [hex] or disable visual mode).
+	raw := []byte("%PDF-1.7\n1 0 obj\n<< /Type /XRef >>\nendobj\n%%EOF\n")
+	doc, err := Parse("modern.pdf", raw)
+	if err != nil {
+		t.Fatalf("expected graceful fallback Document without hard error, got err=%v", err)
+	}
+	if doc == nil || doc.Version != "1.7" {
+		t.Fatalf("expected Version 1.7 fallback doc, got %+v", doc)
+	}
+}
