@@ -32,6 +32,24 @@ make build
 sudo make install
 ```
 
+### Optional: Visual PDF Page Rendering
+
+FileLens extracts PDF text and metadata in pure Go with no extra tools. To render PDF pages visually with the `v` key (Kitty Graphics Protocol or TrueColor half-blocks), install `poppler` (`pdftoppm`) or `mupdf` (`mutool`):
+
+```bash
+# macOS (Homebrew)
+brew install poppler
+# or: brew install mupdf-tools
+
+# Debian / Ubuntu
+sudo apt-get install -y --no-install-recommends poppler-utils
+# or: sudo apt-get install -y --no-install-recommends mupdf-tools
+```
+
+### Copying Text
+
+Mouse capture is off by default, so you can select text normally and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux). Press `l` to hide line numbers before selecting multiple lines. When `--mouse` is active, hold `Shift` while dragging to select text.
+
 ## Usage
 
 ```bash
