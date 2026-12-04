@@ -5,3 +5,4 @@ docs/filelens.1.gz
 *.pgo
 *.out
 *.test
+.wiki-engine/

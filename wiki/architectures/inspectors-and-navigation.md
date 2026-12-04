@@ -1,0 +1,44 @@
+---
+id: inspectors-and-navigation
+title: Inspectors, Metadata, and Navigation
+type: concept
+lifecycle: current
+description: "Read-only archive, image, audio, torrent, and metadata inspectors plus link history and Browse Mode."
+sources:
+  - file: cmd/filelens/main.go
+  - file: internal/archive/zip.go
+  - file: internal/archive/iso.go
+  - file: internal/image/image.go
+  - file: internal/audio/audio.go
+  - file: internal/torrent/torrent.go
+  - file: internal/meta/meta.go
+  - file: internal/nav/nav.go
+  - file: internal/fsnav/fsnav.go
+tags:
+  - architecture
+  - navigation
+  - media
+related:
+  - pager-and-buffer
+  - security-and-self-upgrade
+  - lessons-learned
+---
+# Inspectors, Metadata, and Navigation
+
+## Flat Interactive Loop
+
+`runInteractive` in `cmd/filelens/main.go` runs a single flat `for` loop with zero recursion. Every view returns a typed navigation action (`ActionFollowLink`, `ActionBack`, `ActionForward`, `ActionPrevSibling`, `ActionNextSibling`, `ActionOpenParentDir`, `ActionQuit`) and closes its previous buffer before opening the next target.
+
+## Read-Only Inspectors
+
+- **ZIP (`internal/archive/zip.go`)**: Reads the Central Directory in $O(1)$ without extracting to disk. Supports `/` filter, `s` sort, and `Enter` in-memory preview (capped at 100,000 entries and 32 MiB per entry).
+- **ISO 9660 (`internal/archive/iso.go`)**: Reads sector 16 (`CD001`) and walks directory sectors through `io.ReaderAt`. It never loads multi-GB `.iso` files into RAM and guards against directory loops (max depth 32, visited LBA set).
+- **Images (`internal/image/image.go`)**: Decodes PNG, JPEG, GIF, and WebP. Uses Kitty Graphics Protocol (`q=2` quiet mode) on Kitty, Ghostty, and WezTerm, or 24-bit TrueColor half-blocks (`▀`) everywhere else. Emits `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and exit.
+- **Audio (`internal/audio/audio.go`)**: Pure-Go MP3 (ID3v1/v2 + MPEG frame header) and FLAC (`STREAMINFO`, `VORBIS_COMMENT`, `PICTURE`) header parsers. Displays tags, stream properties, and embedded cover art without decoding or playing PCM audio.
+- **BitTorrent (`internal/torrent/torrent.go`)**: Pure-Go Bencode parser (max nesting depth 64, max 100,000 files) that computes the SHA-1 InfoHash and lists trackers and files.
+- **Unified Metadata Mode (`internal/meta/meta.go`)**: `-m` / `--meta` (and `--json`) extracts structured properties and tags across audio, images (JPEG EXIF IFDs and PNG chunks), archives, torrents, and text files.
+
+## Link Navigation and Browse Mode
+
+- **History Stack (`internal/nav/nav.go`)**: Stores `(Path, TopLine)` frames. `Tab` cycles visible links, `Enter` follows them, `Home` / `Ctrl-O` / `[` goes back, and `]` goes forward.
+- **Browse Mode (`internal/fsnav/fsnav.go`)**: Enabled by `-b` / `--browse`, `FILELENS_BROWSE=1`, or opening a directory (`fl .`). `←` and `→` step through regular-file siblings (wrapping around and skipping unsafe nodes). `Home` or `u` returns to the read-only directory browser (`/` filter, `s` sort, `.` hidden dotfiles).

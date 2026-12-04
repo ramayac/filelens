@@ -1,0 +1,37 @@
+---
+id: index
+title: Wiki Index
+lifecycle: current
+description: "Catalog of all FileLens wiki pages with one-line descriptions."
+---
+# Wiki Index
+
+## Prologue
+
+- [README.md](README.md) | Purpose, rules, and shell-first navigation.
+- [prologue/schema.md](prologue/schema.md) | Required structure and maintenance contract.
+- [prologue/phases.md](prologue/phases.md) | Phase rollout plan.
+- [prologue/repo-map.md](prologue/repo-map.md) | Current repo architecture and build path.
+- [prologue/log.md](prologue/log.md) | Append-only timeline of wiki maintenance.
+
+## Operations
+
+- [operations/ingest.md](operations/ingest.md) | How to absorb a repo change into the wiki.
+- [operations/query.md](operations/query.md) | How to answer questions from the wiki first.
+- [operations/lint.md](operations/lint.md) | How to health-check and repair wiki drift.
+- [operations/release-and-testing.md](operations/release-and-testing.md) | TDD bug-fix workflow, verification commands, and hardened release runbook.
+
+## Architectures
+
+- [architectures/pager-and-buffer.md](architectures/pager-and-buffer.md) | Zero-GC line index, 4 MiB mmap threshold, single TTY key reader, and ANSI renderer.
+- [architectures/modular-languages.md](architectures/modular-languages.md) | Explicit language registry, checkpoint cache, capability interfaces, and 12 built-in modules.
+- [architectures/inspectors-and-navigation.md](architectures/inspectors-and-navigation.md) | Read-only ZIP/ISO/image/audio/torrent inspectors, metadata mode, link history, and Browse Mode.
+- [architectures/security-and-self-upgrade.md](architectures/security-and-self-upgrade.md) | DoS protections, 12-factor config, and fail-closed self-upgrade flow.
+
+## Decisions
+
+- [decisions/raw-term-and-custom-lexers.md](decisions/raw-term-and-custom-lexers.md) | Why FileLens uses golang.org/x/term and custom lexers instead of Bubbletea and Chroma.
+
+## Incidents and Lessons Learned
+
+- [incidents/lessons-learned.md](incidents/lessons-learned.md) | Resolved bugs, root causes, and permanent engineering rules from FileLens development.

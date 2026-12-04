@@ -69,3 +69,15 @@ test/e2e/                  # Real-binary PTY end-to-end scenarios (creack/pty, t
 - **Keep the binary tiny and CGO-free**: Avoid heavy frameworks (no Chroma, Bubbletea, Cobra, or CGO). Prefer stdlib + zero-dependency pure-Go parsers.
 - **Supply-chain hygiene**: Every GitHub Action in `.github/workflows/` MUST be pinned to a full 40-character commit SHA with least-privilege `permissions:`.
 - **Testing requirement**: Every new feature or bug fix must include unit tests, and any interactive flow change must be covered by `test/e2e/e2e_test.go`.
+
+<!-- wiki-engine:shim:v2 -->
+# AI Agent Instructions
+
+This project uses a structured wiki for all documentation and agent context.
+
+Start here: **[wiki/index.md](wiki/index.md)**
+
+The wiki covers architecture, conventions, active phases, and the project change log.
+To update or query the wiki, use the tool-specific workflows in
+`.github/prompts/` (GitHub Copilot) or `.claude/commands/` (Claude Code).
+<!-- /wiki-engine:shim -->
