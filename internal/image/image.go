@@ -107,7 +107,10 @@ func RenderHalfBlock(img image.Image, maxCols, maxRows int) []string {
 	return lines
 }
 
-// EncodeKitty encodes img as chunked Kitty Graphics Protocol PNG escape sequences.
+// KittyClearSeq deletes all Kitty Graphics Protocol image placements quietly (q=2).
+const KittyClearSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
+
+// EncodeKitty encodes img as chunked Kitty Graphics Protocol PNG escape sequences (q=2 quiet mode).
 func EncodeKitty(img image.Image, cols, rows int) (string, error) {
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, img); err != nil {
@@ -123,9 +126,9 @@ func EncodeKitty(img image.Image, cols, rows int) (string, error) {
 			more = 0
 		}
 		if i == 0 {
-			fmt.Fprintf(&out, "\x1b_Ga=T,f=100,c=%d,r=%d,m=%d;%s\x1b\\", cols, rows, more, encoded[i:end])
+			fmt.Fprintf(&out, "\x1b_Ga=T,f=100,q=2,c=%d,r=%d,m=%d;%s\x1b\\", cols, rows, more, encoded[i:end])
 		} else {
-			fmt.Fprintf(&out, "\x1b_Gm=%d;%s\x1b\\", more, encoded[i:end])
+			fmt.Fprintf(&out, "\x1b_Gq=2,m=%d;%s\x1b\\", more, encoded[i:end])
 		}
 	}
 	return out.String(), nil
@@ -152,12 +155,21 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	showMeta := false
 	zoom := 1.0
 
+	if proto == ProtocolKitty && !cfg.NoColor {
+		defer func() {
+			_, _ = tty.Out().Write([]byte(KittyClearSeq))
+		}()
+	}
+
 	render := func() error {
 		w, h := tty.Size()
 		bodyH := max(h-1, 1)
 		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
 		dst := scr.Buf()
+		if proto == ProtocolKitty && !cfg.NoColor {
+			dst.WriteString(KittyClearSeq)
+		}
 		dst.WriteString(term.ClearScreen)
 
 		if showMeta {
@@ -197,8 +209,12 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			dst.WriteString(theme.StatusBar)
 		}
 		b := img.Bounds()
-		status := fmt.Sprintf(" %s (%s %dx%d) │ m:meta  +/-:zoom  q:quit",
-			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy())
+		hints := "m:meta  +/-:zoom  q:quit"
+		if cfg.Browse {
+			hints = "◀/▶:sibling  Home/u:dir  m:meta  +/-:zoom  q:quit"
+		}
+		status := fmt.Sprintf(" %s (%s %dx%d) │ %s",
+			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), hints)
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {

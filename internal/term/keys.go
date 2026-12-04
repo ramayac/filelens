@@ -70,6 +70,10 @@ func ParseKey(buf []byte) (KeyEvent, int) {
 		if buf[1] == '[' {
 			return parseCSI(buf)
 		}
+		// Swallow terminal APC (\x1b_...\x1b\\), DCS (\x1bP...\x1b\\), and OSC (\x1b]...\x1b\\ or \x07) responses.
+		if buf[1] == '_' || buf[1] == 'P' || buf[1] == ']' {
+			return skipStringSeq(buf)
+		}
 		if buf[1] == 'O' && len(buf) >= 3 {
 			switch buf[2] {
 			case 'H':
@@ -94,6 +98,19 @@ func ParseKey(buf []byte) (KeyEvent, int) {
 		}
 		return KeyEvent{Kind: KeyRune, Rune: r}, size
 	}
+}
+
+func skipStringSeq(buf []byte) (KeyEvent, int) {
+	isOSC := buf[1] == ']'
+	for i := 2; i < len(buf); i++ {
+		if isOSC && buf[i] == 0x07 {
+			return KeyEvent{Kind: KeyNone}, i + 1
+		}
+		if buf[i] == 0x1b && i+1 < len(buf) && buf[i+1] == '\\' {
+			return KeyEvent{Kind: KeyNone}, i + 2
+		}
+	}
+	return KeyEvent{Kind: KeyNone}, len(buf)
 }
 
 func parseCSI(buf []byte) (KeyEvent, int) {

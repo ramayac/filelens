@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"os/exec"
@@ -257,6 +258,66 @@ func TestE2EDirOpenJSONAndHomeBackToDir(t *testing.T) {
 	s.send("\x1b[H")
 	s.waitFor("DIR:", 2*time.Second)
 	s.waitFor("config.json", 2*time.Second)
+
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
+func TestE2EDirOpenImageBrowseLeftRightAndHomeBackToDir(t *testing.T) {
+	dir := t.TempDir()
+	jpgPath := filepath.Join(dir, "01_photo.jpg")
+	txtPath := filepath.Join(dir, "02_notes.txt")
+
+	var jb bytes.Buffer
+	if err := jpeg.Encode(&jb, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(jpgPath, jb.Bytes(), 0o600)
+	_ = os.WriteFile(txtPath, []byte("SIBLING_TEXT_CONTENT\n"), 0o600)
+
+	// Simulate Ghostty (triggers Kitty Graphics Protocol)
+	bin := buildBinary(t)
+	cmd := exec.Command(bin, dir)
+	cmd.Env = append(os.Environ(), "TERM=xterm-ghostty")
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("pty.StartWithSize: %v", err)
+	}
+	s := &ptySession{t: t, cmd: cmd, f: ptmx}
+	go func() {
+		tmp := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(tmp)
+			if n > 0 {
+				s.mu.Lock()
+				s.buf.Write(tmp[:n])
+				s.mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	s.waitFor("DIR:", 2*time.Second)
+	s.waitFor("01_photo.jpg", 2*time.Second)
+
+	// Open 01_photo.jpg with Enter
+	s.send("\r")
+	s.waitFor("\x1b_Ga=T,f=100,q=2,", 2*time.Second)
+
+	// Step right (→) to 02_notes.txt: must clear Kitty image AND show sibling text
+	s.send("\x1b[C")
+	s.waitFor("\x1b_Ga=d,d=A,q=2\x1b\\", 2*time.Second)
+	s.waitFor("SIBLING_TEXT_CONTENT", 2*time.Second)
+
+	// Step left (←) back to 01_photo.jpg
+	s.send("\x1b[D")
+	s.waitFor("01_photo.jpg", 2*time.Second)
+
+	// Press Home (\x1b[H) to return to DIR: view cleanly
+	s.send("\x1b[H")
+	s.waitFor("DIR:", 2*time.Second)
 
 	s.send("q")
 	s.waitExit(2 * time.Second)

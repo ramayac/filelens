@@ -35,7 +35,7 @@ func TestRenderHalfBlockAndKitty(t *testing.T) {
 	}
 
 	seq, err := EncodeKitty(img, 4, 2)
-	if err != nil || !strings.HasPrefix(seq, "\x1b_Ga=T,f=100") {
-		t.Errorf("unexpected kitty output: %q err=%v", seq, err)
+	if err != nil || !strings.HasPrefix(seq, "\x1b_Ga=T,f=100,q=2,") {
+		t.Errorf("expected Kitty sequence with q=2 quiet flag, got: %q err=%v", seq, err)
 	}
 }

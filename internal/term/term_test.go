@@ -91,6 +91,20 @@ func TestTrimLastRuneAndANSISlice(t *testing.T) {
 	}
 }
 
+func TestParseKeyIgnoresKittyAPCResponse(t *testing.T) {
+	// Ghostty / Kitty may reply with APC sequences like \x1b_Gi=1;OK\x1b\\ on stdin.
+	// ParseKey must swallow the entire APC sequence as KeyNone instead of emitting KeyEsc + runes.
+	in := []byte("\x1b_Gi=1;OK\x1b\\q")
+	ev, n := ParseKey(in)
+	if ev.Kind != KeyNone || n != len("\x1b_Gi=1;OK\x1b\\") {
+		t.Fatalf("ParseKey(APC) = (%v, %d), want (KeyNone, %d)", ev.Kind, n, len("\x1b_Gi=1;OK\x1b\\"))
+	}
+	ev2, _ := ParseKey(in[n:])
+	if ev2.Kind != KeyRune || ev2.Rune != 'q' {
+		t.Fatalf("after APC, expected 'q', got %+v", ev2)
+	}
+}
+
 func TestScreenFrame(t *testing.T) {
 	var out bytes.Buffer
 	s := NewScreen(&out)
