@@ -130,6 +130,32 @@ func TestReload(t *testing.T) {
 	}
 }
 
+func TestDeviceAndDirectorySafety(t *testing.T) {
+	// /dev/null should open cleanly as an empty buffer
+	if _, err := os.Stat("/dev/null"); err == nil {
+		b, err := OpenFile("/dev/null")
+		if err != nil {
+			t.Fatalf("OpenFile(/dev/null) failed: %v", err)
+		}
+		defer b.Close()
+		if b.LineCount() != 0 {
+			t.Errorf("expected 0 lines for /dev/null, got %d", b.LineCount())
+		}
+	}
+
+	// /dev/zero must be rejected immediately (never hang or OOM)
+	if _, err := os.Stat("/dev/zero"); err == nil {
+		if _, err := OpenFile("/dev/zero"); err == nil {
+			t.Fatal("expected OpenFile(/dev/zero) to be rejected")
+		}
+	}
+
+	// Directories must be rejected cleanly
+	if _, err := OpenFile(t.TempDir()); err == nil {
+		t.Fatal("expected OpenFile(dir) to fail")
+	}
+}
+
 func BenchmarkLineIndex(b *testing.B) {
 	data := bytes.Repeat([]byte("func main() { fmt.Println(\"hello filelens\") }\n"), 20000)
 	b.ResetTimer()

@@ -25,19 +25,51 @@ type Buffer struct {
 	onChunk chan struct{} // non-blocking signal when async reader appends data
 }
 
-// OpenFile opens path using read-only mmap (falling back to os.ReadFile for empty/special files).
+const (
+	// MaxGzipBytes caps transparent .gz decompression to defend against gzip bombs.
+	MaxGzipBytes = 64 * 1024 * 1024
+	// MaxNonRegularBytes caps reads from FIFOs / non-regular streams opened by path.
+	MaxNonRegularBytes = 64 * 1024 * 1024
+)
+
+// ValidatePathMode rejects directories, sockets, and device nodes (except /dev/null)
+// to prevent OOM or hangs on /dev/zero, /dev/urandom, or blocking sockets.
+func ValidatePathMode(path string, fi os.FileInfo) error {
+	mode := fi.Mode()
+	if mode.IsDir() {
+		return &os.PathError{Op: "open", Path: path, Err: unix.EISDIR}
+	}
+	if mode&os.ModeSocket != 0 {
+		return &os.PathError{Op: "open", Path: path, Err: unix.EOPNOTSUPP}
+	}
+	if mode&(os.ModeDevice|os.ModeCharDevice) != 0 {
+		if path == "/dev/null" {
+			return nil
+		}
+		return &os.PathError{Op: "open", Path: path, Err: unix.EPERM}
+	}
+	return nil
+}
+
+// OpenFile opens path using read-only mmap (falling back to bounded reads for empty/FIFO files).
 // Transparently decompresses gzip files when gzip magic bytes (0x1f 0x8b) are detected.
 func OpenFile(path string) (*Buffer, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidatePathMode(path, fi); err != nil {
+		return nil, err
+	}
+	if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+		return FromBytes(path, nil), nil
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
 
 	b := &Buffer{
 		name: path,
@@ -59,9 +91,12 @@ func OpenFile(path string) (*Buffer, error) {
 				return nil, err
 			}
 			defer gr.Close()
-			raw, err := io.ReadAll(gr)
+			raw, err := io.ReadAll(io.LimitReader(gr, MaxGzipBytes+1))
 			if err != nil {
 				return nil, err
+			}
+			if len(raw) > MaxGzipBytes {
+				raw = raw[:MaxGzipBytes]
 			}
 			b.data = raw
 			b.gzipped = true
@@ -78,7 +113,7 @@ func OpenFile(path string) (*Buffer, error) {
 		}
 	}
 
-	raw, err := io.ReadAll(f)
+	raw, err := io.ReadAll(io.LimitReader(f, MaxNonRegularBytes))
 	if err != nil {
 		return nil, err
 	}

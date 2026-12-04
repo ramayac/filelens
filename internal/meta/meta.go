@@ -38,25 +38,63 @@ type Info struct {
 // Extract inspects path (and optional pre-read bytes) and builds a unified Info.
 func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 	var modTime string
-	if path != "" {
-		if fi, err := os.Stat(path); err == nil {
-			modTime = fi.ModTime().UTC().Format(time.RFC3339)
+	var fileSize int64
+	if path != "" && data == nil {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return nil, err
 		}
-		if data == nil {
-			var err error
-			data, err = os.ReadFile(path)
-			if err != nil {
-				return nil, err
+		if err := buffer.ValidatePathMode(path, fi); err != nil {
+			return nil, err
+		}
+		modTime = fi.ModTime().UTC().Format(time.RFC3339)
+		fileSize = fi.Size()
+
+		if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+			return &Info{
+				File:       path,
+				Format:     "Plain Text",
+				FileSize:   0,
+				ModTime:    modTime,
+				Properties: map[string]string{"lines": "0", "line_endings": "None"},
+			}, nil
+		}
+
+		// Handle ISO 9660 on disk via io.ReaderAt without loading multi-GB images into RAM.
+		if archive.IsISOFile(path) {
+			if listing, err := archive.OpenISO(path); err == nil {
+				defer listing.Close()
+				return isoMetaInfo(path, fileSize, modTime, listing), nil
 			}
 		}
+
+		// Bounded read for other formats (defends against multi-GB files or FIFOs).
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, buffer.MaxNonRegularBytes))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		fileSize = int64(len(data))
 	}
 
 	info := &Info{
 		File:       path,
-		FileSize:   int64(len(data)),
+		FileSize:   fileSize,
 		ModTime:    modTime,
 		Properties: make(map[string]string),
 		Tags:       make(map[string]string),
+	}
+
+	// 0. ISO 9660 (in-memory bytes)
+	if archive.IsISOAt(bytes.NewReader(data)) {
+		if listing, err := archive.FromISOBytes(path, data); err == nil {
+			return isoMetaInfo(path, fileSize, modTime, listing), nil
+		}
 	}
 
 	// 1. Audio (MP3 / FLAC)
@@ -390,6 +428,28 @@ func FormatJSON(w io.Writer, infos []*Info) error {
 		return enc.Encode(infos[0])
 	}
 	return enc.Encode(infos)
+}
+
+func isoMetaInfo(path string, fileSize int64, modTime string, listing *archive.Listing) *Info {
+	info := &Info{
+		File:     path,
+		Format:   "ISO 9660",
+		FileSize: fileSize,
+		ModTime:  modTime,
+		Properties: map[string]string{
+			"entries":    strconv.Itoa(listing.TotalEntries),
+			"block_size": fmt.Sprintf("%d bytes", listing.BlockSize),
+			"data_size":  archive.HumanSize(listing.TotalRaw),
+		},
+		Tags: make(map[string]string),
+	}
+	if listing.VolumeID != "" {
+		info.Tags["volume_id"] = listing.VolumeID
+	}
+	if listing.Truncated {
+		info.Properties["truncated"] = "true"
+	}
+	return info
 }
 
 func sortedKeys(m map[string]string) []string {

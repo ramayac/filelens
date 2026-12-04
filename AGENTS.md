@@ -7,7 +7,7 @@ Guidance for AI coding agents and contributors working on **FileLens** (`filelen
 FileLens is a fast, tiny, strictly **read-only** Go terminal file viewer (`less` replacement) with:
 - Zero-copy `mmap` file viewing, streaming stdin, transparent `.gz`, and non-blocking `G` live reload (`fsnotify`).
 - Modular syntax highlighting (`internal/lang/<name>`), link & Go-import navigation (`internal/nav`), grapheme-safe emoji/CJK rendering (`rivo/uniseg`), and ESC sanitization.
-- Read-only `.zip` inspection with in-memory drill-down (`internal/archive`).
+- Read-only `.zip` and ISO 9660 (`.iso`) inspection with in-memory drill-down (`internal/archive`, capped at 100,000 entries and 32 MiB per previewed entry).
 - Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`) (`internal/image`).
 - Pure-Go MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tag + cover-art viewer (`internal/audio`).
 - Unified `-m` / `--meta` (+ `--json`) metadata mode across audio, images (EXIF/PNG chunks), zip archives, and text/code (`internal/meta`).
@@ -58,7 +58,7 @@ test/e2e/                  # Real-binary PTY end-to-end scenarios (creack/pty, t
 
 ## Core Invariants & Engineering Rules
 
-- **Strictly read-only**: Never write, extract, or mutate user files on disk.
+- **Strictly read-only & DoS-hardened**: Never write, extract, or mutate user files on disk. Reject device nodes (`/dev/zero`, `/dev/urandom`, except `/dev/null`), sockets, and directories; cap gzip decompression at 64 MiB and archive listings at 100,000 entries.
 - **12-Factor CLI**: Configuration comes strictly from environment variables (`NO_COLOR`, `TERM`, `FILELENS_*`) and CLI flags. Diagnostics/errors go to `stderr` only; `stdout` is strictly for rendered/piped output.
 - **Single TTY key reader**: Never call `tty.In().Read()` directly from views — always consume `tty.Keys()` so nested views (pager ↔ link ↔ zip ↔ image) never race over stdin.
 - **Keep the binary tiny and CGO-free**: Avoid heavy frameworks (no Chroma, Bubbletea, Cobra, or CGO). Prefer stdlib + zero-dependency pure-Go parsers.

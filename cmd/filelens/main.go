@@ -176,6 +176,16 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			_ = listing.Close()
 			continue
 		}
+		if archive.IsISOFile(path) {
+			listing, err := archive.OpenISO(path)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+				return 1
+			}
+			_ = archive.RenderCat(os.Stdout, listing, cfg.NoColor)
+			_ = listing.Close()
+			continue
+		}
 		if _, ok := audio.SniffFormat(path, head); ok {
 			info, err := meta.Extract(path, nil, reg)
 			if err == nil {
@@ -248,9 +258,17 @@ func runInteractivePath(tty *term.TTY, initialPath string, cfg config.Config, re
 			return err
 		}
 
-		// 1. Zip archive (read-only inspector with in-memory drill-down)
-		if archive.IsZip(head) {
-			listing, err := archive.Open(curPath)
+		// 1. Zip or ISO 9660 archive (read-only inspector with in-memory drill-down)
+		if archive.IsZip(head) || archive.IsISOFile(curPath) {
+			var (
+				listing *archive.Listing
+				err     error
+			)
+			if archive.IsZip(head) {
+				listing, err = archive.Open(curPath)
+			} else {
+				listing, err = archive.OpenISO(curPath)
+			}
 			if err != nil {
 				return err
 			}
@@ -381,8 +399,16 @@ func runInteractiveFrom(tty *term.TTY, path string, startLine int, anchor string
 	if err != nil {
 		return err
 	}
-	if archive.IsZip(head) {
-		listing, err := archive.Open(path)
+	if archive.IsZip(head) || archive.IsISOFile(path) {
+		var (
+			listing *archive.Listing
+			err     error
+		)
+		if archive.IsZip(head) {
+			listing, err = archive.Open(path)
+		} else {
+			listing, err = archive.OpenISO(path)
+		}
 		if err != nil {
 			return err
 		}
@@ -465,6 +491,16 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 }
 
 func readHead(path string, n int) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := buffer.ValidatePathMode(path, fi); err != nil {
+		return nil, err
+	}
+	if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+		return nil, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

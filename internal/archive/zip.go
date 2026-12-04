@@ -16,7 +16,11 @@ import (
 	"github.com/ramayac/filelens/internal/term"
 )
 
-const maxEntryReadBytes = 32 * 1024 * 1024 // 32 MiB safety cap for in-memory preview
+const (
+	maxEntryReadBytes = 32 * 1024 * 1024 // 32 MiB safety cap for in-memory preview
+	// MaxEntries caps archive listing entries to defend against pathological 100M-entry archives.
+	MaxEntries = 100_000
+)
 
 // Entry describes one file or directory inside a zip archive.
 type Entry struct {
@@ -28,14 +32,19 @@ type Entry struct {
 	Mode             os.FileMode
 }
 
-// Listing holds read-only zip Central Directory metadata.
+// Listing holds read-only archive metadata (ZIP or ISO 9660).
 type Listing struct {
 	Name            string
+	Kind            string // "ZIP" or "ISO"
 	Comment         string
+	VolumeID        string
+	BlockSize       int
 	Entries         []Entry
+	TotalEntries    int
+	Truncated       bool
 	TotalCompressed uint64
 	TotalRaw        uint64
-	reader          *zip.Reader
+	readEntryFn     func(name string) ([]byte, error)
 	closer          io.Closer
 }
 
@@ -77,13 +86,36 @@ func FromBytes(name string, data []byte) (*Listing, error) {
 }
 
 func buildListing(name string, r *zip.Reader) *Listing {
-	l := &Listing{
-		Name:    name,
-		Comment: r.Comment,
-		Entries: make([]Entry, 0, len(r.File)),
-		reader:  r,
+	total := len(r.File)
+	limit := total
+	truncated := false
+	if limit > MaxEntries {
+		limit = MaxEntries
+		truncated = true
 	}
-	for _, f := range r.File {
+	l := &Listing{
+		Name:         name,
+		Kind:         "ZIP",
+		Comment:      r.Comment,
+		Entries:      make([]Entry, 0, limit),
+		TotalEntries: total,
+		Truncated:    truncated,
+		readEntryFn: func(target string) ([]byte, error) {
+			for _, f := range r.File {
+				if f.Name == target {
+					rc, err := f.Open()
+					if err != nil {
+						return nil, err
+					}
+					defer rc.Close()
+					return io.ReadAll(io.LimitReader(rc, maxEntryReadBytes))
+				}
+			}
+			return nil, fmt.Errorf("entry not found: %s", target)
+		},
+	}
+	for i := 0; i < limit; i++ {
+		f := r.File[i]
 		e := Entry{
 			Name:             f.Name,
 			IsDir:            f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/"),
@@ -99,19 +131,12 @@ func buildListing(name string, r *zip.Reader) *Listing {
 	return l
 }
 
-// ReadEntry decompresses a single entry strictly in-memory for read-only inspection.
+// ReadEntry decompresses/reads a single entry strictly in-memory for read-only inspection.
 func (l *Listing) ReadEntry(name string) ([]byte, error) {
-	for _, f := range l.reader.File {
-		if f.Name == name {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, maxEntryReadBytes))
-		}
+	if l.readEntryFn == nil {
+		return nil, fmt.Errorf("archive reader unavailable")
 	}
-	return nil, fmt.Errorf("entry not found: %s", name)
+	return l.readEntryFn(name)
 }
 
 // RenderCat writes a clean, tab-aligned zip listing for pipe/cat mode.
@@ -221,8 +246,16 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		hdr := fmt.Sprintf(" ZIP: %s (%d entries, %s -> %s) [sort:%s]",
-			filepath.Base(l.Name), len(view), HumanSize(l.TotalRaw), HumanSize(l.TotalCompressed), sortBy)
+		kind := l.Kind
+		if kind == "" {
+			kind = "ZIP"
+		}
+		truncTag := ""
+		if l.Truncated {
+			truncTag = fmt.Sprintf(" [truncated %d/%d]", len(l.Entries), l.TotalEntries)
+		}
+		hdr := fmt.Sprintf(" %s: %s (%d entries, %s -> %s)%s [sort:%s]",
+			kind, filepath.Base(l.Name), len(view), HumanSize(l.TotalRaw), HumanSize(l.TotalCompressed), truncTag, sortBy)
 		hdrCut, used := term.SliceCols(hdr, 0, w)
 		dst.WriteString(hdrCut)
 		if used < w {
