@@ -1,4 +1,4 @@
-.PHONY: help build test test-unit test-e2e fuzz lint vuln bench pgo man install clean
+.PHONY: help build test test-unit test-e2e fuzz lint lint-wiki vuln bench pgo man install clean
 
 BINARY      := filelens
 SHORTCUT    := fl
@@ -33,9 +33,13 @@ test-e2e: ## Run real-binary PTY end-to-end tests
 fuzz: ## Run argument fuzzing (FuzzParseArgs) for 15s
 	go test -fuzz=FuzzParseArgs -fuzztime=15s ./internal/config
 
-lint: ## Run go vet and gofmt verification
+lint: ## Run go vet, gofmt, and wiki-engine lint verification
 	go vet ./...
 	@test -z "$$(gofmt -l .)" || (echo "Run gofmt -s -w . on:" && gofmt -l . && exit 1)
+	@$(MAKE) lint-wiki
+
+lint-wiki: ## Validate wiki/ structure and links with wiki-engine
+	wiki-engine lint
 
 vuln: ## Run govulncheck vulnerability scan
 	govulncheck ./...

@@ -32,7 +32,10 @@ jobs:
       - name: Verify dependencies
         run: go mod verify
 
-      - name: Lint (go vet + gofmt)
+      - name: Install wiki-engine
+        run: go install github.com/ramayac/go-wiki-engine/cmd/wiki-engine@v1.7.0
+
+      - name: Lint (go vet + gofmt + wiki-engine)
         run: make lint
 
       - name: Run unit, snapshot, and PTY E2E tests (with race detector)
