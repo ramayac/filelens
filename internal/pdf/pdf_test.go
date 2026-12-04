@@ -3,6 +3,10 @@ package pdfview
 import (
 	"bytes"
 	"fmt"
+	"image"
+	_ "image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -57,5 +61,23 @@ func TestSniffParseAndRenderPDF(t *testing.T) {
 	rendered := string(RenderText(doc))
 	if !strings.Contains(rendered, "Hello from FileLens PDF!") || !strings.Contains(rendered, "Page 1 / 1") {
 		t.Errorf("unexpected rendered PDF text:\n%s", rendered)
+	}
+}
+
+func TestRenderPagePNGWithVisualTool(t *testing.T) {
+	if VisualTool() == "" {
+		t.Skip("pdftoppm/mutool not installed")
+	}
+	pdfPath := filepath.Join(t.TempDir(), "sample.pdf")
+	if err := os.WriteFile(pdfPath, buildMinimalPDF("Visual Test", "Rodrigo", "Hello Visual PDF!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes, err := RenderPagePNG(pdfPath, 1)
+	if err != nil {
+		t.Fatalf("RenderPagePNG failed: %v", err)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(pngBytes))
+	if err != nil || format != "png" || cfg.Width <= 0 || cfg.Height <= 0 {
+		t.Fatalf("expected valid PNG image, got format=%q %dx%d err=%v", format, cfg.Width, cfg.Height, err)
 	}
 }
