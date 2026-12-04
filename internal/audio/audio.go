@@ -365,7 +365,7 @@ func setIfEmpty(m map[string]string, k, v string) {
 }
 
 // Run displays an interactive audio card with embedded cover art (if present), tags, and stream specs.
-func Run(tty *term.TTY, info *Info, cfg config.Config) error {
+func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 
 	var coverImg image.Image
@@ -450,7 +450,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) error {
 	}
 
 	if err := render(); err != nil {
-		return err
+		return imageview.NavQuit, err
 	}
 	keyCh := tty.Keys()
 	resizeCh := tty.ResizeCh()
@@ -458,14 +458,34 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) error {
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return err
+				return imageview.NavQuit, err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return nil
+				return imageview.NavQuit, nil
 			}
-			if ev.Kind == term.KeyCtrlC || ev.Kind == term.KeyEsc || (ev.Kind == term.KeyRune && ev.Rune == 'q') {
-				return nil
+			switch ev.Kind {
+			case term.KeyCtrlC, term.KeyEsc:
+				return imageview.NavQuit, nil
+			case term.KeyLeft:
+				if cfg.Browse {
+					return imageview.NavPrevSibling, nil
+				}
+			case term.KeyRight:
+				if cfg.Browse {
+					return imageview.NavNextSibling, nil
+				}
+			case term.KeyUp:
+				if cfg.Browse {
+					return imageview.NavParentDir, nil
+				}
+			case term.KeyRune:
+				if ev.Rune == 'q' {
+					return imageview.NavQuit, nil
+				}
+				if ev.Rune == 'u' && cfg.Browse {
+					return imageview.NavParentDir, nil
+				}
 			}
 		}
 	}

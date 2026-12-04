@@ -1,0 +1,455 @@
+package fsnav
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ramayac/filelens/internal/archive"
+	"github.com/ramayac/filelens/internal/buffer"
+	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/term"
+)
+
+// MaxEntries caps directory listings to protect against huge directories.
+const MaxEntries = 100_000
+
+// Entry represents one file or subdirectory in a read-only directory listing.
+type Entry struct {
+	Name    string
+	Path    string
+	IsDir   bool
+	Size    int64
+	ModTime time.Time
+	Mode    os.FileMode
+}
+
+// ListDir reads dir (strictly read-only), returning sorted entries (dirs first) and whether truncated.
+func ListDir(dir string, showHidden bool) ([]Entry, bool, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	dirEntries, err := os.ReadDir(absDir)
+	if err != nil {
+		return nil, false, err
+	}
+
+	truncated := false
+	limit := len(dirEntries)
+	if limit > MaxEntries {
+		limit = MaxEntries
+		truncated = true
+	}
+
+	out := make([]Entry, 0, limit)
+	for i := 0; i < limit; i++ {
+		de := dirEntries[i]
+		name := de.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		full := filepath.Join(absDir, name)
+		fi, err := de.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, Entry{
+			Name:    name,
+			Path:    full,
+			IsDir:   fi.IsDir(),
+			Size:    fi.Size(),
+			ModTime: fi.ModTime(),
+			Mode:    fi.Mode(),
+		})
+	}
+	sortEntries(out, sortName)
+	return out, truncated, nil
+}
+
+// Siblings returns all safe, readable regular-file siblings in filePath's directory
+// and the index of filePath within that slice (or -1 if not found).
+func Siblings(filePath string, showHidden bool) ([]string, int) {
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return nil, -1
+	}
+	dir := filepath.Dir(absPath)
+	base := filepath.Base(absPath)
+	if strings.HasPrefix(base, ".") {
+		showHidden = true
+	}
+	entries, _, err := ListDir(dir, showHidden)
+	if err != nil {
+		return nil, -1
+	}
+	var files []string
+	curIdx := -1
+	for _, e := range entries {
+		if e.IsDir {
+			continue
+		}
+		if fi, err := os.Stat(e.Path); err == nil {
+			if err := buffer.ValidatePathMode(e.Path, fi); err != nil {
+				continue
+			}
+		}
+		if e.Path == absPath {
+			curIdx = len(files)
+		}
+		files = append(files, e.Path)
+	}
+	return files, curIdx
+}
+
+// StepSibling returns the next (delta=+1) or previous (delta=-1) sibling file (wrapping around),
+// along with its 1-based position and total sibling count.
+func StepSibling(filePath string, delta int, showHidden bool) (nextPath string, pos int, total int, ok bool) {
+	sibs, idx := Siblings(filePath, showHidden)
+	if len(sibs) == 0 || idx < 0 {
+		return "", 0, 0, false
+	}
+	nextIdx := (idx + delta + len(sibs)) % len(sibs)
+	return sibs[nextIdx], nextIdx + 1, len(sibs), true
+}
+
+// SiblingBadge returns "[pos/total]" for status bar display, or "" if unavailable.
+func SiblingBadge(filePath string, showHidden bool) string {
+	sibs, idx := Siblings(filePath, showHidden)
+	if len(sibs) <= 1 || idx < 0 {
+		return ""
+	}
+	return fmt.Sprintf("[%d/%d]", idx+1, len(sibs))
+}
+
+type sortMode uint8
+
+const (
+	sortName sortMode = iota
+	sortSize
+	sortDate
+)
+
+func (s sortMode) String() string {
+	switch s {
+	case sortSize:
+		return "size"
+	case sortDate:
+		return "date"
+	default:
+		return "name"
+	}
+}
+
+func sortEntries(entries []Entry, by sortMode) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		switch by {
+		case sortSize:
+			return entries[i].Size > entries[j].Size
+		case sortDate:
+			return entries[i].ModTime.After(entries[j].ModTime)
+		default:
+			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		}
+	})
+}
+
+// DirAction indicates why RunDir exited.
+type DirAction uint8
+
+const (
+	DirQuit DirAction = iota
+	DirOpenFile
+)
+
+// DirResult carries the chosen file path when DirAction == DirOpenFile.
+type DirResult struct {
+	Action DirAction
+	Path   string
+}
+
+// RunDir runs a strictly read-only interactive directory browser starting in dir.
+func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
+	curDir, err := filepath.Abs(dir)
+	if err != nil {
+		return DirResult{}, err
+	}
+	theme := lang.GetTheme(cfg.Theme)
+	showHidden := false
+	sortBy := sortName
+	filter := ""
+	filtering := false
+	selected := 0
+	top := 0
+	statusMsg := ""
+
+	var allEntries []Entry
+	var truncated bool
+	loadDir := func(selectName string) error {
+		entries, trunc, err := ListDir(curDir, showHidden)
+		if err != nil {
+			return err
+		}
+		allEntries = entries
+		truncated = trunc
+		selected, top = 0, 0
+		filter = ""
+		if selectName != "" {
+			for i, e := range allEntries {
+				if e.Name == selectName {
+					selected = i
+					break
+				}
+			}
+		}
+		return nil
+	}
+
+	if err := loadDir(""); err != nil {
+		return DirResult{}, err
+	}
+
+	applyView := func() []Entry {
+		low := strings.ToLower(filter)
+		out := make([]Entry, 0, len(allEntries))
+		for _, e := range allEntries {
+			if low == "" || strings.Contains(strings.ToLower(e.Name), low) {
+				out = append(out, e)
+			}
+		}
+		sortEntries(out, sortBy)
+		return out
+	}
+
+	view := applyView()
+
+	render := func() error {
+		w, h := tty.Size()
+		bodyH := max(h-2, 1)
+		if selected >= len(view) {
+			selected = max(len(view)-1, 0)
+		}
+		if selected < top {
+			top = selected
+		}
+		if selected >= top+bodyH {
+			top = selected - bodyH + 1
+		}
+
+		scr := term.NewScreen(tty.Out())
+		scr.BeginFrame()
+		dst := scr.Buf()
+
+		// Header
+		if !cfg.NoColor {
+			dst.WriteString(theme.StatusBar)
+		}
+		truncTag := ""
+		if truncated {
+			truncTag = " [truncated]"
+		}
+		hdr := fmt.Sprintf(" DIR: %s (%d items)%s [sort:%s]", curDir, len(view), truncTag, sortBy)
+		hdrCut, used := term.SliceCols(hdr, 0, w)
+		dst.WriteString(hdrCut)
+		if used < w {
+			dst.WriteString(strings.Repeat(" ", w-used))
+		}
+		if !cfg.NoColor {
+			dst.WriteString(term.Reset)
+		}
+		dst.WriteString("\r\n")
+
+		// Rows
+		for row := 0; row < bodyH; row++ {
+			idx := top + row
+			if idx >= len(view) {
+				dst.WriteString(term.ClearEOL + "\r\n")
+				continue
+			}
+			e := view[idx]
+			marker := "  "
+			if idx == selected {
+				marker = "> "
+				if !cfg.NoColor {
+					dst.WriteString(term.ReverseOn)
+				}
+			}
+			name := e.Name
+			sizeStr := archive.HumanSize(uint64(max(e.Size, 0)))
+			if e.IsDir {
+				name += "/"
+				sizeStr = "<DIR>"
+			}
+			line := fmt.Sprintf("%s%-10s  %8s  %-16s  %s",
+				marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), name)
+			cut, u := term.SliceCols(line, 0, w)
+			dst.WriteString(cut)
+			if idx == selected && u < w {
+				dst.WriteString(strings.Repeat(" ", w-u))
+			}
+			if idx == selected && !cfg.NoColor {
+				dst.WriteString(term.Reset)
+			}
+			dst.WriteString(term.ClearEOL + "\r\n")
+		}
+
+		// Footer
+		if !cfg.NoColor {
+			dst.WriteString(theme.StatusBar)
+		}
+		footer := " Enter/→:open  u/←:parent  /:filter  s:sort  .:hidden  q:quit (read-only)"
+		if filtering {
+			footer = "/" + filter + "_"
+		} else if statusMsg != "" {
+			footer = " " + statusMsg
+		}
+		fCut, fUsed := term.SliceCols(footer, 0, w)
+		dst.WriteString(fCut)
+		if fUsed < w {
+			dst.WriteString(strings.Repeat(" ", w-fUsed))
+		}
+		if !cfg.NoColor {
+			dst.WriteString(term.Reset)
+		}
+		dst.WriteString(term.ClearEOL)
+		return scr.EndFrame()
+	}
+
+	if err := render(); err != nil {
+		return DirResult{}, err
+	}
+
+	keyCh := tty.Keys()
+	resizeCh := tty.ResizeCh()
+	for {
+		var ev term.KeyEvent
+		select {
+		case <-resizeCh:
+			if err := render(); err != nil {
+				return DirResult{}, err
+			}
+			continue
+		case k, ok := <-keyCh:
+			if !ok {
+				return DirResult{Action: DirQuit}, nil
+			}
+			ev = k
+		}
+		statusMsg = ""
+
+		if filtering {
+			switch ev.Kind {
+			case term.KeyEsc, term.KeyCtrlC, term.KeyEnter:
+				filtering = false
+			case term.KeyBackspace:
+				filter = term.TrimLastRune(filter)
+				view = applyView()
+				selected, top = 0, 0
+			case term.KeyRune:
+				filter += string(ev.Rune)
+				view = applyView()
+				selected, top = 0, 0
+			}
+			if err := render(); err != nil {
+				return DirResult{}, err
+			}
+			continue
+		}
+
+		goParent := func() {
+			parent := filepath.Dir(curDir)
+			if parent != curDir {
+				childName := filepath.Base(curDir)
+				curDir = parent
+				if err := loadDir(childName); err != nil {
+					statusMsg = err.Error()
+				} else {
+					view = applyView()
+				}
+			}
+		}
+
+		openSelected := func() (DirResult, bool) {
+			if selected < 0 || selected >= len(view) {
+				return DirResult{}, false
+			}
+			e := view[selected]
+			if e.IsDir {
+				curDir = e.Path
+				if err := loadDir(""); err != nil {
+					statusMsg = err.Error()
+				} else {
+					view = applyView()
+				}
+				return DirResult{}, false
+			}
+			return DirResult{Action: DirOpenFile, Path: e.Path}, true
+		}
+
+		switch ev.Kind {
+		case term.KeyCtrlC, term.KeyEsc:
+			return DirResult{Action: DirQuit}, nil
+		case term.KeyUp, term.KeyMouseWheelUp:
+			if selected > 0 {
+				selected--
+			}
+		case term.KeyDown, term.KeyMouseWheelDown:
+			if selected < len(view)-1 {
+				selected++
+			}
+		case term.KeyPgUp:
+			selected = max(selected-10, 0)
+		case term.KeyPgDn:
+			selected = min(selected+10, max(len(view)-1, 0))
+		case term.KeyHome:
+			selected = 0
+		case term.KeyEnd:
+			selected = max(len(view)-1, 0)
+		case term.KeyLeft, term.KeyBackspace:
+			goParent()
+		case term.KeyRight, term.KeyEnter:
+			if res, done := openSelected(); done {
+				return res, nil
+			}
+		case term.KeyRune:
+			switch ev.Rune {
+			case 'q':
+				return DirResult{Action: DirQuit}, nil
+			case 'j':
+				if selected < len(view)-1 {
+					selected++
+				}
+			case 'k':
+				if selected > 0 {
+					selected--
+				}
+			case 'g':
+				selected = 0
+			case 'G':
+				selected = max(len(view)-1, 0)
+			case 'u':
+				goParent()
+			case '/':
+				filtering = true
+			case 's':
+				sortBy = (sortBy + 1) % 3
+				view = applyView()
+			case '.':
+				showHidden = !showHidden
+				if err := loadDir(""); err == nil {
+					view = applyView()
+				}
+			}
+		}
+		if err := render(); err != nil {
+			return DirResult{}, err
+		}
+	}
+}

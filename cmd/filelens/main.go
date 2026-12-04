@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/ramayac/filelens/internal/archive"
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/fsnav"
 	"github.com/ramayac/filelens/internal/hex"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
@@ -20,6 +22,7 @@ import (
 	"github.com/ramayac/filelens/internal/pager"
 	"github.com/ramayac/filelens/internal/term"
 	"github.com/ramayac/filelens/internal/torrent"
+	"github.com/ramayac/filelens/internal/upgrade"
 )
 
 var (
@@ -44,6 +47,17 @@ func run(args []string) int {
 	}
 	if cfg.ShowVersion {
 		fmt.Fprintf(os.Stdout, "filelens %s (commit %s, built %s)\n", version, commit, date)
+		return 0
+	}
+	if cfg.Upgrade {
+		if _, err := upgrade.RunWithOptions(upgrade.Options{
+			FromSource:         cfg.FromSource,
+			RequireAttestation: cfg.RequireAttestation,
+			CurrentVersion:     version,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 
@@ -287,7 +301,22 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	}
 
 	for {
-		debugLog(cfg, "opening %s (line=%d anchor=%q)", curPath, startLine, anchor)
+		debugLog(cfg, "opening %s (line=%d anchor=%q browse=%v)", curPath, startLine, anchor, cfg.Browse)
+
+		// 0. Directory target -> read-only directory browser (auto-enables Browse Mode)
+		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
+			cfg.Browse = true
+			dRes, err := fsnav.RunDir(tty, curPath, cfg)
+			if err != nil {
+				return err
+			}
+			if dRes.Action == fsnav.DirOpenFile {
+				curPath, startLine, anchor = dRes.Path, 0, ""
+				continue
+			}
+			return nil
+		}
+
 		head, err := readHead(curPath, 8192)
 		if err != nil {
 			return err
@@ -323,8 +352,12 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			if err := audio.Run(tty, info, cfg); err != nil {
+			act, err := audio.Run(tty, info, cfg)
+			if err != nil {
 				return err
+			}
+			if handleMediaBrowse(&curPath, &startLine, &anchor, act) {
+				continue
 			}
 			if popOrExit(curPath, 0) {
 				continue
@@ -342,8 +375,12 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if mi, err := meta.Extract(curPath, raw, reg); err == nil {
 				metaLines = meta.FormatLines(mi)
 			}
-			if err := imageview.Run(tty, curPath, raw, metaLines, cfg); err != nil {
+			act, err := imageview.Run(tty, curPath, raw, metaLines, cfg)
+			if err != nil {
 				return err
+			}
+			if handleMediaBrowse(&curPath, &startLine, &anchor, act) {
+				continue
 			}
 			if popOrExit(curPath, 0) {
 				continue
@@ -386,11 +423,16 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			anchor = ""
 		}
 
+		var sibBadge string
+		if cfg.Browse {
+			sibBadge = fsnav.SiblingBadge(curPath, false)
+		}
 		p := pager.New(viewBuf, language, cfg, pager.Options{
-			StartLine:  startLine,
-			CanBack:    history.CanBack(),
-			CanForward: history.CanForward(),
-			MultiFile:  multiFile,
+			StartLine:    startLine,
+			CanBack:      history.CanBack(),
+			CanForward:   history.CanForward(),
+			MultiFile:    multiFile,
+			SiblingBadge: sibBadge,
 		})
 		res, err := p.Run(tty)
 		_ = origBuf.Close()
@@ -427,10 +469,43 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				fileIdx = (fileIdx - 1 + len(files)) % len(files)
 				curPath, startLine, anchor = files[fileIdx], 0, ""
 			}
+		case pager.ActionPrevSibling:
+			if next, _, _, ok := fsnav.StepSibling(curPath, -1, false); ok {
+				curPath, startLine, anchor = next, 0, ""
+			}
+		case pager.ActionNextSibling:
+			if next, _, _, ok := fsnav.StepSibling(curPath, +1, false); ok {
+				curPath, startLine, anchor = next, 0, ""
+			}
+		case pager.ActionOpenParentDir:
+			if abs, err := filepath.Abs(curPath); err == nil {
+				curPath, startLine, anchor = filepath.Dir(abs), 0, ""
+			}
 		default:
 			return nil
 		}
 	}
+}
+
+func handleMediaBrowse(curPath *string, startLine *int, anchor *string, act imageview.NavAction) bool {
+	switch act {
+	case imageview.NavPrevSibling:
+		if next, _, _, ok := fsnav.StepSibling(*curPath, -1, false); ok {
+			*curPath, *startLine, *anchor = next, 0, ""
+			return true
+		}
+	case imageview.NavNextSibling:
+		if next, _, _, ok := fsnav.StepSibling(*curPath, +1, false); ok {
+			*curPath, *startLine, *anchor = next, 0, ""
+			return true
+		}
+	case imageview.NavParentDir:
+		if abs, err := filepath.Abs(*curPath); err == nil {
+			*curPath, *startLine, *anchor = filepath.Dir(abs), 0, ""
+			return true
+		}
+	}
+	return false
 }
 
 func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry) error {
@@ -443,7 +518,8 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 	}
 	if _, ok := audio.SniffFormat(name, data); ok {
 		if info, err := audio.Parse(name, data); err == nil {
-			return audio.Run(tty, info, cfg)
+			_, err := audio.Run(tty, info, cfg)
+			return err
 		}
 	}
 	if _, ok := imageview.SniffFormat(data); ok {
@@ -451,7 +527,8 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		if mi, err := meta.Extract(name, data, reg); err == nil {
 			metaLines = meta.FormatLines(mi)
 		}
-		return imageview.Run(tty, name, data, metaLines, cfg)
+		_, err := imageview.Run(tty, name, data, metaLines, cfg)
+		return err
 	}
 	if torrent.Sniff(name, data) {
 		if ti, err := torrent.Parse(data); err == nil {

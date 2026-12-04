@@ -25,6 +25,9 @@ const (
 	ActionForward
 	ActionNextFile
 	ActionPrevFile
+	ActionPrevSibling
+	ActionNextSibling
+	ActionOpenParentDir
 )
 
 // Result carries the exit Action and any follow-link target or current scroll position.
@@ -65,31 +68,34 @@ type Pager struct {
 	canBack      bool
 	canForward   bool
 	multiFile    bool
+	siblingBadge string
 	kindBuf      []lang.TokenKind
 }
 
 // Options configures an interactive Pager session.
 type Options struct {
-	StartLine  int
-	CanBack    bool
-	CanForward bool
-	MultiFile  bool
+	StartLine    int
+	CanBack      bool
+	CanForward   bool
+	MultiFile    bool
+	SiblingBadge string
 }
 
 // New creates a Pager for buf and language.
 func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Options) *Pager {
 	p := &Pager{
-		origBuf:     buf,
-		buf:         buf,
-		lang:        language,
-		cfg:         cfg,
-		theme:       lang.GetTheme(cfg.Theme),
-		cache:       lang.NewCache(language),
-		topLine:     opts.StartLine,
-		focusedLink: -1,
-		canBack:     opts.CanBack,
-		canForward:  opts.CanForward,
-		multiFile:   opts.MultiFile,
+		origBuf:      buf,
+		buf:          buf,
+		lang:         language,
+		cfg:          cfg,
+		theme:        lang.GetTheme(cfg.Theme),
+		cache:        lang.NewCache(language),
+		topLine:      opts.StartLine,
+		focusedLink:  -1,
+		canBack:      opts.CanBack,
+		canForward:   opts.CanForward,
+		multiFile:    opts.MultiFile,
+		siblingBadge: opts.SiblingBadge,
 	}
 	// Auto-apply secret masking when --mask-secrets is set on an env/properties file.
 	if cfg.MaskSecrets {
@@ -256,6 +262,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		status = "filter: " + p.promptBuf + "_"
 	default:
 		name := filepath.Base(p.buf.Name())
+		if p.siblingBadge != "" {
+			name = p.siblingBadge + " " + name
+		}
 		if p.buf.Gzipped() {
 			name += " [gz]"
 		}
@@ -283,6 +292,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			status = " " + p.statusMsg
 		} else {
 			hints := " q:quit /:search f:filter"
+			if p.cfg.Browse {
+				hints += " ◀/▶:sibling u:dir"
+			}
 			if len(p.visibleLinks) > 0 {
 				hints += " Tab:links"
 			}
@@ -431,12 +443,18 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		p.goBottom(bodyH)
 		p.follow = true
 	case term.KeyLeft:
+		if p.cfg.Browse && p.horizCol == 0 {
+			return Result{Action: ActionPrevSibling, TopLine: p.topLine}, true
+		}
 		if p.horizCol >= 4 {
 			p.horizCol -= 4
 		} else {
 			p.horizCol = 0
 		}
 	case term.KeyRight:
+		if p.cfg.Browse && p.horizCol == 0 {
+			return Result{Action: ActionNextSibling, TopLine: p.topLine}, true
+		}
 		p.horizCol += 4
 	case term.KeyTab:
 		if len(p.visibleLinks) > 0 {
@@ -513,6 +531,10 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case '{':
 			if p.multiFile {
 				return Result{Action: ActionPrevFile, TopLine: p.topLine}, true
+			}
+		case 'u':
+			if p.cfg.Browse {
+				return Result{Action: ActionOpenParentDir, TopLine: p.topLine}, true
 			}
 		default:
 			if tr, ok := p.lang.(lang.Transformer); ok && ev.Rune == tr.ToggleKey() {

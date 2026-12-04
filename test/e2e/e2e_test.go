@@ -216,6 +216,29 @@ func TestE2ELiveReloadFollow(t *testing.T) {
 	s.waitExit(2 * time.Second)
 }
 
+func TestE2EBrowseModeSiblingAndParentDir(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "01_first.txt")
+	bPath := filepath.Join(dir, "02_second.txt")
+	_ = os.WriteFile(aPath, []byte("FIRST_FILE_BODY\n"), 0o600)
+	_ = os.WriteFile(bPath, []byte("SECOND_FILE_BODY\n"), 0o600)
+
+	s := startPTY(t, "--no-color", "-b", aPath)
+	s.waitFor("FIRST_FILE_BODY", 2*time.Second)
+
+	// Right arrow steps to next sibling file
+	s.send("\x1b[C")
+	s.waitFor("SECOND_FILE_BODY", 2*time.Second)
+
+	// 'u' opens parent directory browser
+	s.send("u")
+	s.waitFor("DIR:", 2*time.Second)
+	s.waitFor("01_first.txt", 2*time.Second)
+
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
 func TestE2EMetadataPaneAndCatModes(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()

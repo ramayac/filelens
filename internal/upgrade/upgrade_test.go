@@ -1,0 +1,128 @@
+package upgrade
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func newTarGzAsset(t *testing.T, binBytes []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{
+		Name:     "filelens",
+		Mode:     0o755,
+		Size:     int64(len(binBytes)),
+		Typeflag: tar.TypeReg,
+	})
+	_, _ = tw.Write(binBytes)
+	_ = tw.Close()
+	_ = gw.Close()
+	return buf.Bytes()
+}
+
+func newUpgradeServer(t *testing.T, tag, assetName string, assetData []byte, expectedHash string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/releases/tag/"+tag, http.StatusFound)
+	})
+	mux.HandleFunc("/releases/download/"+tag+"/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s  %s\n", expectedHash, assetName)
+	})
+	mux.HandleFunc("/releases/download/"+tag+"/"+assetName, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(assetData)
+	})
+	return httptest.NewServer(mux)
+}
+
+func TestMatchAsset(t *testing.T) {
+	if !matchAsset("filelens_0.1.0_linux_amd64.tar.gz", "linux", "amd64") {
+		t.Error("expected linux/amd64 tar.gz to match")
+	}
+	if matchAsset("filelens_0.1.0_linux_amd64.deb", "linux", "amd64") {
+		t.Error("expected .deb not to match binary archive")
+	}
+	if matchAsset("filelens_0.1.0_darwin_arm64.tar.gz", "linux", "amd64") {
+		t.Error("expected darwin/arm64 not to match linux/amd64")
+	}
+}
+
+func TestUpgradeSuccessAndChecksumMismatch(t *testing.T) {
+	origAtt := attestationVerifier
+	origVer := versionVerifier
+	defer func() {
+		attestationVerifier = origAtt
+		versionVerifier = origVer
+	}()
+	attestationVerifier = func(baseURL, assetPath string) (VerificationStatus, string, error) {
+		return StatusVerified, "stubbed", nil
+	}
+	versionVerifier = func(executablePath string) (string, error) {
+		return "filelens v0.2.0", nil
+	}
+
+	assetData := newTarGzAsset(t, []byte("new-binary"))
+	assetName := fmt.Sprintf("filelens_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+
+	// 1. Valid checksum succeeds and replaces binary
+	srv := newUpgradeServer(t, "v0.2.0", assetName, assetData, sha256Hex(assetData))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "filelens")
+	_ = os.WriteFile(dest, []byte("old-binary"), 0o755)
+	rep, err := runWithOptions(srv.URL, dest, Options{CurrentVersion: "v0.1.0", RequireAttestation: true})
+	if err != nil {
+		t.Fatalf("expected upgrade success, got: %v", err)
+	}
+	if rep.ChecksumStatus != StatusVerified || rep.AttestationStatus != StatusVerified || rep.VersionCheck != StatusVerified {
+		t.Errorf("unexpected report: %+v", rep)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "new-binary" {
+		t.Errorf("binary not replaced: got %q", got)
+	}
+
+	// 2. Mismatched checksum fails closed without modifying binary
+	badSrv := newUpgradeServer(t, "v0.2.0", assetName, assetData, strings.Repeat("0", 64))
+	defer badSrv.Close()
+	dest2 := filepath.Join(t.TempDir(), "filelens")
+	_ = os.WriteFile(dest2, []byte("keep-old"), 0o755)
+	if _, err := runWithOptions(badSrv.URL, dest2, Options{}); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("expected checksum failure, got: %v", err)
+	}
+	if got, _ := os.ReadFile(dest2); string(got) != "keep-old" {
+		t.Error("binary modified despite checksum mismatch")
+	}
+}
+
+func TestDowngradeAndInvalidTagRefused(t *testing.T) {
+	if err := validateTag("v0.1.0"); err != nil {
+		t.Errorf("valid tag rejected: %v", err)
+	}
+	if err := validateTag("v1;rm -rf /"); err == nil {
+		t.Error("malicious tag accepted")
+	}
+	if err := checkNotDowngrade("v0.2.0", "v0.1.0"); err == nil {
+		t.Error("downgrade should be refused")
+	}
+	if err := checkNotDowngrade("dev", "v0.1.0"); err != nil {
+		t.Errorf("dev build should allow upgrade: %v", err)
+	}
+}

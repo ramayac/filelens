@@ -131,11 +131,21 @@ func EncodeKitty(img image.Image, cols, rows int) (string, error) {
 	return out.String(), nil
 }
 
+// NavAction indicates why the image viewer exited (supports Browse Mode).
+type NavAction uint8
+
+const (
+	NavQuit NavAction = iota
+	NavPrevSibling
+	NavNextSibling
+	NavParentDir
+)
+
 // Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) error {
+func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) (NavAction, error) {
 	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("decode image: %w", err)
+		return NavQuit, fmt.Errorf("decode image: %w", err)
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
@@ -199,7 +209,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	}
 
 	if err := render(); err != nil {
-		return err
+		return NavQuit, err
 	}
 	keyCh := tty.Keys()
 	resizeCh := tty.ResizeCh()
@@ -207,19 +217,35 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return err
+				return NavQuit, err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return nil
+				return NavQuit, nil
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
-				return nil
+				return NavQuit, nil
+			case term.KeyLeft:
+				if cfg.Browse {
+					return NavPrevSibling, nil
+				}
+			case term.KeyRight:
+				if cfg.Browse {
+					return NavNextSibling, nil
+				}
+			case term.KeyUp:
+				if cfg.Browse {
+					return NavParentDir, nil
+				}
 			case term.KeyRune:
 				switch ev.Rune {
 				case 'q':
-					return nil
+					return NavQuit, nil
+				case 'u':
+					if cfg.Browse {
+						return NavParentDir, nil
+					}
 				case 'm', 'i':
 					showMeta = !showMeta
 				case '+', '=':
@@ -231,7 +257,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				}
 			}
 			if err := render(); err != nil {
-				return err
+				return NavQuit, err
 			}
 		}
 	}

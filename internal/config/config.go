@@ -18,22 +18,26 @@ type LineRange struct {
 
 // Config holds all 12-factor configuration resolved from environment variables and CLI flags.
 type Config struct {
-	Files       []string
-	MetaOnly    bool
-	JSONOutput  bool
-	CatMode     bool
-	Pane        LineRange
-	LineNumbers bool
-	Wrap        bool
-	RawANSI     bool
-	Mouse       bool
-	NoColor     bool
-	MaskSecrets bool
-	Theme       string
-	TabSize     int
-	ShowVersion bool
-	ShowHelp    bool
-	Debug       bool
+	Files              []string
+	MetaOnly           bool
+	JSONOutput         bool
+	CatMode            bool
+	Pane               LineRange
+	LineNumbers        bool
+	Wrap               bool
+	RawANSI            bool
+	Mouse              bool
+	NoColor            bool
+	MaskSecrets        bool
+	Browse             bool
+	Upgrade            bool
+	FromSource         bool
+	RequireAttestation bool
+	Theme              string
+	TabSize            int
+	ShowVersion        bool
+	ShowHelp           bool
+	Debug              bool
 }
 
 // Default returns sensible defaults before env/flag overrides.
@@ -78,6 +82,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if v := parseBoolEnv(getenv("FILELENS_WRAP")); v != nil {
 		cfg.Wrap = *v
 	}
+	if v := parseBoolEnv(getenv("FILELENS_BROWSE")); v != nil {
+		cfg.Browse = *v
+	}
 
 	// 2. CLI flags
 	fs := flag.NewFlagSet("filelens", flag.ContinueOnError)
@@ -101,6 +108,11 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.Mouse, "mouse", cfg.Mouse, "enable SGR mouse click/scroll")
 	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
 	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
+	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, u opens parent dir")
+	fs.BoolVar(&cfg.Browse, "browse", cfg.Browse, "browse mode: Left/Right step sibling files, u opens parent dir")
+	fs.BoolVar(&cfg.Upgrade, "upgrade", false, "self-upgrade to the latest verified GitHub release")
+	fs.BoolVar(&cfg.FromSource, "from-source", false, "with --upgrade, install from source via pinned go install")
+	fs.BoolVar(&cfg.RequireAttestation, "require-attestation", false, "with --upgrade, fail if build provenance attestation is unavailable")
 	fs.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme (dark, light)")
 	fs.IntVar(&cfg.TabSize, "tabsize", cfg.TabSize, "tab stop width (1-16)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
@@ -208,6 +220,10 @@ Modes:
   --lines M-N        Pane mode: print 1-based line range M-N and exit
 
 Flags:
+  -b, --browse       Browse mode: Left/Right step sibling files, u opens parent dir
+  --upgrade          Self-upgrade to the latest verified GitHub release
+  --from-source      With --upgrade, build from pinned release tag via go install
+  --require-attestation  With --upgrade, fail if provenance attestation is unavailable
   -n, --line-numbers Show line numbers (default true; -N to hide)
   -w, --wrap         Soft-wrap long lines
   -R, --raw-ansi     Pass through ANSI SGR color sequences

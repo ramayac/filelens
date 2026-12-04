@@ -40,6 +40,8 @@ internal/
     all/                   # Explicit language registry (no init() side effects)
   torrent/                 # Zero-dep BitTorrent (.torrent) Bencode parser & summary
   nav/                     # Back/forward history stack + MD/HTML/Go import link resolver
+  fsnav/                   # Read-only Browse Mode (-b/--browse): sibling stepping & dir TUI
+  upgrade/                 # Fail-closed self-upgrade (SHA-256 + gh attestation + downgrade guard)
   archive/                 # Read-only archive/zip Central Directory inspector + drill-down
   image/                   # Kitty Graphics + 24-bit TrueColor half-block renderer
   audio/                   # Zero-dep MP3 & FLAC header/tag/cover-art parsers
