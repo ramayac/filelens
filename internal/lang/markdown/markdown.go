@@ -22,7 +22,7 @@ func (Language) Name() string { return "Markdown" }
 
 func (Language) Match(filename string, _ []byte) bool {
 	ext := strings.ToLower(filepath.Ext(filename))
-	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+	return ext == ".md" || ext == ".markdown" || ext == ".mdx" || ext == ".mmd" || ext == ".mermaid"
 }
 
 func (Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.Span, lang.State) {
@@ -140,4 +140,22 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 		i = cbPos + 2 + cp
 	}
 	return links
+}
+
+// ToggleKey returns 'v' to toggle inline Unicode Mermaid diagram rendering.
+func (Language) ToggleKey() rune { return 'v' }
+
+// ToggleLabel returns the status bar label when Mermaid rendering is active.
+func (Language) ToggleLabel() string { return "mermaid" }
+
+// Transform renders ```mermaid blocks (or standalone Mermaid diagrams) into Unicode box art.
+func (Language) Transform(src []byte) ([]byte, error) {
+	if bytes.Contains(src, []byte("```mermaid")) || bytes.Contains(src, []byte("~~~mermaid")) {
+		return RenderMermaidBlocks(src), nil
+	}
+	// Standalone .mmd / .mermaid file
+	if rendered, ok := RenderMermaid(string(src)); ok {
+		return []byte(rendered + "\n"), nil
+	}
+	return src, nil
 }
