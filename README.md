@@ -1,6 +1,6 @@
-# FileLens (`fl`)
+# 🗃️🔍 FileLens (`fl`)
 
-A fast, tiny, strictly read-only terminal file viewer and inspector written in Go — designed for 64-bit Linux and macOS.
+A fast, tiny, strictly read-only terminal file viewer and inspector written in Go, designed for 64-bit Linux and macOS.
 
 ## Features
 
