@@ -1,0 +1,192 @@
+package all
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/lang/csv"
+	"github.com/ramayac/filelens/internal/lang/dockerfile"
+	"github.com/ramayac/filelens/internal/lang/env"
+	"github.com/ramayac/filelens/internal/lang/golang"
+	"github.com/ramayac/filelens/internal/lang/html"
+	"github.com/ramayac/filelens/internal/lang/json"
+	"github.com/ramayac/filelens/internal/lang/makefile"
+	"github.com/ramayac/filelens/internal/lang/markdown"
+)
+
+func TestRegistryDetection(t *testing.T) {
+	reg := DefaultRegistry()
+	cases := map[string]string{
+		"main.go":         "Go",
+		"data.json":       "JSON",
+		"README.md":       "Markdown",
+		"index.html":      "HTML",
+		"metrics.csv":     "CSV",
+		"Makefile":        "Makefile",
+		"rules.mk":        "Makefile",
+		"Dockerfile":      "Dockerfile",
+		"Dockerfile.prod": "Dockerfile",
+		".dockerignore":   "Dockerfile",
+		".env":            "Env/Properties",
+		".env.production": "Env/Properties",
+		"app.properties":  "Env/Properties",
+		"notes.txt":       "Plain Text",
+	}
+	for file, want := range cases {
+		got := reg.Detect(file, nil).Name()
+		if got != want {
+			t.Errorf("Detect(%q) = %q, want %q", file, got, want)
+		}
+	}
+}
+
+func TestGolangMultilineAndImports(t *testing.T) {
+	g := golang.New()
+	spans, st := g.LexLine([]byte("/* start comment"), 0, nil)
+	if len(spans) != 1 || spans[0].Kind != lang.TkComment || st == 0 {
+		t.Fatalf("expected block comment state, got spans=%v st=%d", spans, st)
+	}
+	spans, st = g.LexLine([]byte("end */ func main()"), st, nil)
+	if st != 0 || len(spans) < 2 || spans[0].Kind != lang.TkComment || spans[1].Kind != lang.TkKeyword {
+		t.Fatalf("expected comment close + func keyword, got spans=%v st=%d", spans, st)
+	}
+
+	links := g.FindLinks([]byte("\t\"github.com/ramayac/filelens/internal/config\""), 5)
+	if len(links) != 1 || links[0].Target != "go:github.com/ramayac/filelens/internal/config" {
+		t.Errorf("unexpected Go import links: %+v", links)
+	}
+}
+
+func TestJSONPrettyPrint(t *testing.T) {
+	j := json.New()
+	spans, _ := j.LexLine([]byte(`{"name": "fl", "fast": true, "n": 42}`), 0, nil)
+	hasKey, hasStr, hasKw, hasNum := false, false, false, false
+	for _, s := range spans {
+		switch s.Kind {
+		case lang.TkKey:
+			hasKey = true
+		case lang.TkString:
+			hasStr = true
+		case lang.TkKeyword:
+			hasKw = true
+		case lang.TkNumber:
+			hasNum = true
+		}
+	}
+	if !hasKey || !hasStr || !hasKw || !hasNum {
+		t.Errorf("expected key/str/kw/num spans, got %+v", spans)
+	}
+	pretty, err := j.Transform([]byte(`{"a":1,"b":[2,3]}`))
+	if err != nil || !strings.Contains(string(pretty), "\n  \"a\": 1") {
+		t.Errorf("unexpected pretty JSON: %q (err=%v)", pretty, err)
+	}
+}
+
+func TestMarkdownFenceAndLinks(t *testing.T) {
+	m := markdown.New()
+	_, st := m.LexLine([]byte("```go"), 0, nil)
+	if st == 0 {
+		t.Fatal("expected fence state")
+	}
+	spans, st := m.LexLine([]byte("fmt.Println(1)"), st, nil)
+	if st == 0 || len(spans) != 1 || spans[0].Kind != lang.TkString {
+		t.Fatalf("expected code block span, got %v st=%d", spans, st)
+	}
+	_, st = m.LexLine([]byte("```"), st, nil)
+	if st != 0 {
+		t.Fatal("expected fence close")
+	}
+
+	links := m.FindLinks([]byte("See [Guide](docs/guide.md#intro) and [Web](https://example.com)"), 3)
+	if len(links) != 2 {
+		t.Fatalf("expected 2 links, got %+v", links)
+	}
+	if links[0].Target != "docs/guide.md#intro" || links[0].External {
+		t.Errorf("unexpected local link: %+v", links[0])
+	}
+	if !links[1].External {
+		t.Errorf("expected external link: %+v", links[1])
+	}
+}
+
+func TestHTMLLinksAndComments(t *testing.T) {
+	h := html.New()
+	_, st := h.LexLine([]byte("<!-- multi"), 0, nil)
+	if st == 0 {
+		t.Fatal("expected HTML comment state")
+	}
+	_, st = h.LexLine([]byte("line --> <a href=\"next.html\">Next</a>"), st, nil)
+	if st != 0 {
+		t.Fatal("expected HTML comment close")
+	}
+	links := h.FindLinks([]byte(`<a href="other.html">Go</a><img src="pic.png">`), 1)
+	if len(links) != 2 || links[0].Target != "other.html" || links[1].Target != "pic.png" {
+		t.Errorf("unexpected HTML links: %+v", links)
+	}
+}
+
+func TestCSVTableTransform(t *testing.T) {
+	c := csv.New()
+	spans, _ := c.LexLine([]byte(`"a,b",123,true`), 0, nil)
+	if len(spans) < 5 {
+		t.Fatalf("expected rainbow column spans, got %+v", spans)
+	}
+	out, err := c.Transform([]byte("name,val\nalice,1\nbob,200\n"))
+	if err != nil || !strings.Contains(string(out), "alice | 1") {
+		t.Errorf("unexpected aligned CSV: %q (err=%v)", out, err)
+	}
+}
+
+func TestMakefileDockerfileEnv(t *testing.T) {
+	mk := makefile.New()
+	spans, _ := mk.LexLine([]byte("build: $(SRC)"), 0, nil)
+	if len(spans) < 3 || spans[0].Kind != lang.TkHeading {
+		t.Errorf("unexpected makefile spans: %+v", spans)
+	}
+
+	df := dockerfile.New()
+	spans, st := df.LexLine([]byte("FROM --platform=$BUILDPLATFORM golang:1.24 AS builder \\"), 0, nil)
+	if st != 1 || len(spans) < 3 || spans[0].Kind != lang.TkKeyword {
+		t.Errorf("unexpected dockerfile spans=%+v st=%d", spans, st)
+	}
+
+	e := env.New()
+	masked, err := e.Transform([]byte("APP_ENV=prod\nAPI_SECRET=supersecret123\nDB_PASSWORD=hunter2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(masked)
+	if !strings.Contains(s, "APP_ENV=prod") || strings.Contains(s, "supersecret123") || strings.Contains(s, "hunter2") {
+		t.Errorf("unexpected env masking: %q", s)
+	}
+}
+
+func TestCheckpointCache(t *testing.T) {
+	g := golang.New()
+	cache := lang.NewCache(g)
+	lines := make([][]byte, 1200)
+	for i := range lines {
+		lines[i] = []byte("var x = 1")
+	}
+	lines[10] = []byte("/* open block")
+	lines[1100] = []byte("close */")
+
+	if st := cache.StateAt(1050, func(i int) []byte { return lines[i] }); st == 0 {
+		t.Error("expected block comment state at line 1050")
+	}
+	if st := cache.StateAt(1105, func(i int) []byte { return lines[i] }); st != 0 {
+		t.Error("expected normal state after line 1100")
+	}
+}
+
+func BenchmarkGolangLexLine(b *testing.B) {
+	g := golang.New()
+	line := []byte(`func (p *Pager) Render(w io.Writer, line int) error { return fmt.Errorf("err %d", line) } // fast`)
+	var spans []lang.Span
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		spans, _ = g.LexLine(line, 0, spans[:0])
+	}
+}

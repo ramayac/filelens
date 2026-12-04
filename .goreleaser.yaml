@@ -1,0 +1,84 @@
+version: 2
+
+project_name: filelens
+
+before:
+  hooks:
+    - go mod verify
+    - gzip -kf docs/filelens.1
+
+builds:
+  - id: filelens
+    main: ./cmd/filelens
+    binary: filelens
+    env:
+      - CGO_ENABLED=0
+      - GOTOOLCHAIN=local
+    flags:
+      - -trimpath
+      - -mod=readonly
+      - -buildvcs=false
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - docs/filelens.1
+
+nfpms:
+  - id: packages
+    package_name: filelens
+    homepage: https://github.com/ramayac/filelens
+    maintainer: ramayac <ramayac@users.noreply.github.com>
+    description: Fast, tiny terminal file viewer (fl) with syntax highlighting, link navigation, image/audio/zip inspection, and metadata mode
+    license: MIT
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    contents:
+      - src: /usr/bin/filelens
+        dst: /usr/bin/fl
+        type: symlink
+      - src: ./docs/filelens.1.gz
+        dst: /usr/share/man/man1/filelens.1.gz
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - artifacts: archive
+    documents:
+      - "${artifact}.spdx.json"
+
+signs:
+  - cmd: cosign
+    certificate: "${artifact}.pem"
+    signature: "${artifact}.sig"
+    args:
+      - sign-blob
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

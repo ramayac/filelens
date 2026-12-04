@@ -1,0 +1,227 @@
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// LineRange represents a 1-based inclusive line range for --lines M-N pane mode.
+type LineRange struct {
+	Enabled bool
+	Start   int // 1-based inclusive
+	End     int // 1-based inclusive (0 means EOF)
+}
+
+// Config holds all 12-factor configuration resolved from environment variables and CLI flags.
+type Config struct {
+	Files       []string
+	MetaOnly    bool
+	JSONOutput  bool
+	CatMode     bool
+	Pane        LineRange
+	LineNumbers bool
+	Wrap        bool
+	RawANSI     bool
+	Mouse       bool
+	NoColor     bool
+	MaskSecrets bool
+	Theme       string
+	TabSize     int
+	ShowVersion bool
+	ShowHelp    bool
+	Debug       bool
+}
+
+// Default returns sensible defaults before env/flag overrides.
+func Default() Config {
+	return Config{
+		LineNumbers: true,
+		Wrap:        false,
+		Theme:       "dark",
+		TabSize:     4,
+	}
+}
+
+// Parse resolves Config with precedence: defaults < env vars < CLI flags.
+// It is pure (no global os.Args/os.Getenv mutation) for deterministic unit and fuzz testing.
+func Parse(args []string, getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	cfg := Default()
+
+	// 1. Environment variables (12-factor)
+	if v := getenv("NO_COLOR"); v != "" {
+		cfg.NoColor = true
+	}
+	if getenv("TERM") == "dumb" {
+		cfg.NoColor = true
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_THEME")); v != "" {
+		cfg.Theme = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_TABSIZE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 16 {
+			cfg.TabSize = n
+		}
+	}
+	if v := parseBoolEnv(getenv("FILELENS_MOUSE")); v != nil {
+		cfg.Mouse = *v
+	}
+	if v := parseBoolEnv(getenv("FILELENS_LINE_NUMBERS")); v != nil {
+		cfg.LineNumbers = *v
+	}
+	if v := parseBoolEnv(getenv("FILELENS_WRAP")); v != nil {
+		cfg.Wrap = *v
+	}
+
+	// 2. CLI flags
+	fs := flag.NewFlagSet("filelens", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	var linesSpec string
+	var noLineNumbers bool
+
+	fs.BoolVar(&cfg.MetaOnly, "m", cfg.MetaOnly, "metadata-only mode")
+	fs.BoolVar(&cfg.MetaOnly, "meta", cfg.MetaOnly, "metadata-only mode")
+	fs.BoolVar(&cfg.JSONOutput, "json", cfg.JSONOutput, "JSON output (with -m/--meta)")
+	fs.BoolVar(&cfg.CatMode, "cat", cfg.CatMode, "cat mode (print and exit)")
+	fs.StringVar(&linesSpec, "lines", "", "pane mode line range M-N (1-based inclusive)")
+	fs.BoolVar(&cfg.LineNumbers, "n", cfg.LineNumbers, "show line numbers")
+	fs.BoolVar(&cfg.LineNumbers, "line-numbers", cfg.LineNumbers, "show line numbers")
+	fs.BoolVar(&noLineNumbers, "N", false, "hide line numbers")
+	fs.BoolVar(&cfg.Wrap, "w", cfg.Wrap, "soft-wrap long lines")
+	fs.BoolVar(&cfg.Wrap, "wrap", cfg.Wrap, "soft-wrap long lines")
+	fs.BoolVar(&cfg.RawANSI, "R", cfg.RawANSI, "pass through raw ANSI SGR color sequences")
+	fs.BoolVar(&cfg.RawANSI, "raw-ansi", cfg.RawANSI, "pass through raw ANSI SGR color sequences")
+	fs.BoolVar(&cfg.Mouse, "mouse", cfg.Mouse, "enable SGR mouse click/scroll")
+	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
+	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
+	fs.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme (dark, light)")
+	fs.IntVar(&cfg.TabSize, "tabsize", cfg.TabSize, "tab stop width (1-16)")
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
+	fs.BoolVar(&cfg.ShowVersion, "V", false, "print version and exit")
+	fs.BoolVar(&cfg.Debug, "debug", false, "write diagnostic logs to stderr")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			cfg.ShowHelp = true
+			return cfg, nil
+		}
+		return cfg, err
+	}
+
+	if noLineNumbers {
+		cfg.LineNumbers = false
+	}
+	if cfg.TabSize < 1 || cfg.TabSize > 16 {
+		return cfg, fmt.Errorf("invalid --tabsize %d: must be between 1 and 16", cfg.TabSize)
+	}
+	cfg.Theme = strings.ToLower(strings.TrimSpace(cfg.Theme))
+	switch cfg.Theme {
+	case "", "dark", "light":
+		if cfg.Theme == "" {
+			cfg.Theme = "dark"
+		}
+	default:
+		return cfg, fmt.Errorf("unknown --theme %q (supported: dark, light)", cfg.Theme)
+	}
+
+	if linesSpec != "" {
+		lr, err := ParseLineRange(linesSpec)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Pane = lr
+	}
+
+	if cfg.JSONOutput && !cfg.MetaOnly {
+		cfg.MetaOnly = true
+	}
+
+	cfg.Files = fs.Args()
+	return cfg, nil
+}
+
+// ParseLineRange parses "M-N", "M-", or "M" (1-based inclusive).
+func ParseLineRange(spec string) (LineRange, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return LineRange{}, errors.New("empty line range")
+	}
+	parts := strings.Split(spec, "-")
+	if len(parts) > 2 {
+		return LineRange{}, fmt.Errorf("invalid --lines range %q: expected M-N", spec)
+	}
+	start, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || start < 1 {
+		return LineRange{}, fmt.Errorf("invalid --lines start in %q: must be >= 1", spec)
+	}
+	if len(parts) == 1 {
+		return LineRange{Enabled: true, Start: start, End: start}, nil
+	}
+	endStr := strings.TrimSpace(parts[1])
+	if endStr == "" {
+		return LineRange{Enabled: true, Start: start, End: 0}, nil
+	}
+	end, err := strconv.Atoi(endStr)
+	if err != nil || end < start {
+		return LineRange{}, fmt.Errorf("invalid --lines end in %q: must be >= %d", spec, start)
+	}
+	return LineRange{Enabled: true, Start: start, End: end}, nil
+}
+
+func parseBoolEnv(v string) *bool {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "" {
+		return nil
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		b := true
+		return &b
+	case "0", "false", "no", "off":
+		b := false
+		return &b
+	default:
+		return nil
+	}
+}
+
+// UsageText returns the concise CLI help string.
+func UsageText(version string) string {
+	return fmt.Sprintf(`filelens (fl) %s — fast terminal file viewer & inspector
+
+Usage:
+  fl [flags] [file...]
+  cmd | fl [flags]
+
+Modes:
+  (default)          Interactive pager, zip inspector, image viewer, or audio card
+  -m, --meta         Print unified metadata summary and exit
+  --json             Print metadata as JSON (implies -m)
+  --cat              Print highlighted content to stdout and exit
+  --lines M-N        Pane mode: print 1-based line range M-N and exit
+
+Flags:
+  -n, --line-numbers Show line numbers (default true; -N to hide)
+  -w, --wrap         Soft-wrap long lines
+  -R, --raw-ansi     Pass through ANSI SGR color sequences
+  --mouse            Enable SGR mouse click/scroll
+  --mask-secrets     Mask secret values in .env / properties files
+  --theme NAME       Color theme: dark (default) or light
+  --tabsize N        Tab width 1-16 (default 4)
+  --no-color         Disable colors (also respects NO_COLOR)
+  --debug            Write diagnostic logs to stderr
+  -V, --version      Print version and exit
+  -h, --help         Show this help
+
+Environment (12-factor):
+  NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
+  FILELENS_LINE_NUMBERS, FILELENS_WRAP
+`, version)
+}

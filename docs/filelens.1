@@ -1,0 +1,61 @@
+.TH FILELENS 1 "2026" "filelens" "User Commands"
+.SH NAME
+filelens, fl \- fast, tiny terminal file viewer and inspector
+.SH SYNOPSIS
+.B fl
+[\fIFLAGS\fR] [\fIFILE\fR...]
+.br
+\fIcommand\fR |
+.B fl
+[\fIFLAGS\fR]
+.SH DESCRIPTION
+.B filelens
+(\fBfl\fR) is a fast, read-only terminal pager and file inspector with syntax highlighting,
+Markdown/HTML/Go link navigation, live reload (\fBG\fR follow mode), read-only \fB.zip\fR
+inspection, terminal image previews (Kitty / TrueColor half-blocks), MP3/FLAC tag and
+cover-art viewing, and a unified metadata-only mode (\fB-m\fR / \fB--json\fR).
+.SH OPTIONS
+.TP
+.BR \-m ", " \-\-meta
+Print unified metadata summary (EXIF, PNG chunks, audio tags, zip stats, text info) and exit.
+.TP
+.B \-\-json
+Emit metadata as JSON (implies \fB\-m\fR).
+.TP
+.B \-\-cat
+Print syntax-highlighted content to stdout and exit.
+.TP
+.BI \-\-lines " M-N"
+Pane mode: print 1-based inclusive line range M\-N and exit.
+.TP
+.BR \-n ", " \-\-line\-numbers ", " \-N
+Show or hide line numbers.
+.TP
+.BR \-w ", " \-\-wrap
+Soft-wrap long lines.
+.TP
+.BR \-R ", " \-\-raw\-ansi
+Pass through ANSI SGR color sequences.
+.TP
+.B \-\-mouse
+Enable SGR mouse click and scroll events.
+.TP
+.B \-\-mask\-secrets
+Mask secret values in .env and properties files.
+.TP
+.BI \-\-theme " dark|light"
+Select built-in 256-color theme.
+.TP
+.BI \-\-tabsize " N"
+Set tab stop width (1\-16, default 4).
+.TP
+.B \-\-no\-color
+Disable ANSI colors (also respects \fBNO_COLOR\fR).
+.SH KEYBINDINGS
+\fBj/k\fR scroll, \fBSpace/b\fR page, \fBg/G\fR top/bottom (follow), \fB/\fR search,
+\fBn/N\fR next/prev match, \fBf\fR filter lines, \fBTab/Enter\fR follow link,
+\fBCtrl-O\fR back, \fBl\fR line numbers, \fBp\fR JSON pretty, \fBt\fR CSV table,
+\fBS\fR mask .env secrets, \fBq\fR quit.
+.SH ENVIRONMENT
+\fBNO_COLOR\fR, \fBFILELENS_THEME\fR, \fBFILELENS_TABSIZE\fR, \fBFILELENS_MOUSE\fR,
+\fBFILELENS_LINE_NUMBERS\fR, \fBFILELENS_WRAP\fR.

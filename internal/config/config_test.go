@@ -1,0 +1,109 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseDefaultsAndEnv(t *testing.T) {
+	env := map[string]string{
+		"NO_COLOR":              "1",
+		"FILELENS_THEME":        "light",
+		"FILELENS_TABSIZE":      "8",
+		"FILELENS_MOUSE":        "true",
+		"FILELENS_LINE_NUMBERS": "0",
+		"FILELENS_WRAP":         "yes",
+	}
+	cfg, err := Parse([]string{"main.go"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.NoColor {
+		t.Error("expected NoColor from NO_COLOR")
+	}
+	if cfg.Theme != "light" {
+		t.Errorf("expected light theme, got %q", cfg.Theme)
+	}
+	if cfg.TabSize != 8 {
+		t.Errorf("expected tabsize 8, got %d", cfg.TabSize)
+	}
+	if !cfg.Mouse {
+		t.Error("expected Mouse=true")
+	}
+	if cfg.LineNumbers {
+		t.Error("expected LineNumbers=false")
+	}
+	if !cfg.Wrap {
+		t.Error("expected Wrap=true")
+	}
+	if len(cfg.Files) != 1 || cfg.Files[0] != "main.go" {
+		t.Errorf("unexpected files: %v", cfg.Files)
+	}
+}
+
+func TestParseFlagsOverrideEnv(t *testing.T) {
+	env := map[string]string{"FILELENS_THEME": "light", "FILELENS_TABSIZE": "8"}
+	cfg, err := Parse([]string{"--theme", "dark", "--tabsize", "2", "--lines", "10-25", "-N", "--json", "a.json"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Theme != "dark" || cfg.TabSize != 2 {
+		t.Errorf("flags did not override env: theme=%q tab=%d", cfg.Theme, cfg.TabSize)
+	}
+	if !cfg.Pane.Enabled || cfg.Pane.Start != 10 || cfg.Pane.End != 25 {
+		t.Errorf("unexpected pane range: %+v", cfg.Pane)
+	}
+	if cfg.LineNumbers {
+		t.Error("expected -N to hide line numbers")
+	}
+	if !cfg.MetaOnly || !cfg.JSONOutput {
+		t.Error("expected --json to imply MetaOnly")
+	}
+}
+
+func TestParseLineRangeErrors(t *testing.T) {
+	bad := []string{"", "0-5", "10-5", "abc", "1-2-3", "-5"}
+	for _, s := range bad {
+		if _, err := ParseLineRange(s); err == nil {
+			t.Errorf("expected error for %q", s)
+		}
+	}
+	lr, err := ParseLineRange("5-")
+	if err != nil || !lr.Enabled || lr.Start != 5 || lr.End != 0 {
+		t.Errorf("unexpected open-ended range: %+v, err=%v", lr, err)
+	}
+	lr, err = ParseLineRange("7")
+	if err != nil || !lr.Enabled || lr.Start != 7 || lr.End != 7 {
+		t.Errorf("unexpected single-line range: %+v, err=%v", lr, err)
+	}
+}
+
+func TestParseValidationErrors(t *testing.T) {
+	if _, err := Parse([]string{"--tabsize", "0"}, nil); err == nil {
+		t.Error("expected error for tabsize 0")
+	}
+	if _, err := Parse([]string{"--theme", "neon"}, nil); err == nil {
+		t.Error("expected error for unknown theme")
+	}
+	cfg, err := Parse([]string{"-h"}, nil)
+	if err != nil || !cfg.ShowHelp {
+		t.Errorf("expected ShowHelp=true, err=nil; got %+v, %v", cfg, err)
+	}
+}
+
+// FuzzParseArgs fuzzes CLI arguments and FILELENS_* environment variables to ensure Parse never panics.
+func FuzzParseArgs(f *testing.F) {
+	f.Add("-m --json file.go", "dark", "4", "1")
+	f.Add("--lines 10-20 -w -R", "light", "8", "0")
+	f.Add("--tabsize 999 --theme ???", "", "", "")
+	f.Add("-h", "1", "abc", "true")
+	f.Fuzz(func(t *testing.T, rawArgs, theme, tabsize, noColor string) {
+		args := strings.Fields(rawArgs)
+		env := map[string]string{
+			"FILELENS_THEME":   theme,
+			"FILELENS_TABSIZE": tabsize,
+			"NO_COLOR":         noColor,
+		}
+		_, _ = Parse(args, func(k string) string { return env[k] })
+	})
+}

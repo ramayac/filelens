@@ -1,0 +1,260 @@
+package e2e
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+var (
+	buildOnce sync.Once
+	binPath   string
+	buildErr  error
+)
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	buildOnce.Do(func() {
+		tmp, err := os.MkdirTemp("", "filelens-e2e-*")
+		if err != nil {
+			buildErr = err
+			return
+		}
+		binPath = filepath.Join(tmp, "filelens")
+		cmd := exec.Command("go", "build", "-o", binPath, "../../cmd/filelens")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			buildErr = &exec.Error{Name: string(out), Err: err}
+		}
+	})
+	if buildErr != nil {
+		t.Fatalf("failed to build filelens binary: %v", buildErr)
+	}
+	return binPath
+}
+
+type ptySession struct {
+	t   *testing.T
+	cmd *exec.Cmd
+	f   *os.File
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func startPTY(t *testing.T, args ...string) *ptySession {
+	t.Helper()
+	bin := buildBinary(t)
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("pty.StartWithSize: %v", err)
+	}
+	s := &ptySession{t: t, cmd: cmd, f: ptmx}
+	go func() {
+		tmp := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(tmp)
+			if n > 0 {
+				s.mu.Lock()
+				s.buf.Write(tmp[:n])
+				s.mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return s
+}
+
+func (s *ptySession) waitFor(substr string, timeout time.Duration) {
+	s.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		ok := strings.Contains(s.buf.String(), substr)
+		s.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	s.mu.Lock()
+	got := s.buf.String()
+	s.mu.Unlock()
+	s.t.Fatalf("timed out waiting for %q in PTY output (len=%d):\n%q", substr, len(got), got)
+}
+
+func (s *ptySession) send(keys string) {
+	s.t.Helper()
+	if _, err := s.f.Write([]byte(keys)); err != nil {
+		s.t.Fatalf("pty write %q: %v", keys, err)
+	}
+}
+
+func (s *ptySession) waitExit(timeout time.Duration) {
+	s.t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- s.cmd.Wait() }()
+	select {
+	case err := <-done:
+		_ = s.f.Close()
+		if err != nil {
+			s.t.Fatalf("process exited with error: %v", err)
+		}
+	case <-time.After(timeout):
+		_ = s.cmd.Process.Kill()
+		_ = s.f.Close()
+		s.t.Fatalf("process did not exit within %v", timeout)
+	}
+}
+
+func TestE2ECorePagerOpenScrollSearchQuit(t *testing.T) {
+	dir := t.TempDir()
+	goFile := filepath.Join(dir, "sample.go")
+	var src strings.Builder
+	src.WriteString("package main\n\n")
+	for i := 1; i <= 40; i++ {
+		src.WriteString("func helper() {}\n")
+	}
+	src.WriteString("func targetMarker() {}\n")
+	_ = os.WriteFile(goFile, []byte(src.String()), 0o600)
+
+	s := startPTY(t, "--no-color", goFile)
+	s.waitFor("package main", 2*time.Second)
+
+	// Search for targetMarker
+	s.send("/targetMarker\r")
+	s.waitFor("targetMarker", 2*time.Second)
+
+	// Jump back to top, toggle line numbers, then quit
+	s.send("glq")
+	s.waitExit(2 * time.Second)
+}
+
+func TestE2EMarkdownLinkNavigation(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "index.md")
+	bPath := filepath.Join(dir, "guide.md")
+	_ = os.WriteFile(aPath, []byte("# Index\n\nOpen [Guide](guide.md#deep-dive)\n"), 0o600)
+	_ = os.WriteFile(bPath, []byte("# Guide\n\n## Deep Dive\nTARGET_CONTENT_HERE\n"), 0o600)
+
+	s := startPTY(t, "--no-color", aPath)
+	s.waitFor("# Index", 2*time.Second)
+
+	// Tab focuses the markdown link, Enter follows it
+	s.send("\t")
+	time.Sleep(50 * time.Millisecond)
+	s.send("\r")
+	s.waitFor("TARGET_CONTENT_HERE", 2*time.Second)
+
+	// Ctrl-O goes back to index.md, then q quits
+	s.send("\x0f")
+	s.waitFor("# Index", 2*time.Second)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
+func TestE2EZipInspectionDrillDown(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "bundle.zip")
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	w, _ := zw.Create("config.json")
+	_, _ = w.Write([]byte(`{"service":"filelens-zip-ok"}`))
+	_ = zw.Close()
+	_ = os.WriteFile(zipPath, zb.Bytes(), 0o600)
+
+	s := startPTY(t, "--no-color", zipPath)
+	s.waitFor("config.json", 2*time.Second)
+
+	// Enter drills into config.json in-memory
+	s.send("\r")
+	s.waitFor("filelens-zip-ok", 2*time.Second)
+
+	// q returns to zip list, second q exits
+	s.send("q")
+	time.Sleep(50 * time.Millisecond)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
+func TestE2ELiveReloadFollow(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "app.log")
+	_ = os.WriteFile(logPath, []byte("line-one\n"), 0o600)
+
+	s := startPTY(t, "--no-color", logPath)
+	s.waitFor("line-one", 2*time.Second)
+
+	// Park at bottom (G) to enable FOLLOW mode
+	s.send("G")
+	s.waitFor("[FOLLOW]", 2*time.Second)
+
+	// Append a new line to disk and verify live reload renders it
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("LIVE_RELOAD_ARRIVED\n")
+	_ = f.Close()
+
+	s.waitFor("LIVE_RELOAD_ARRIVED", 3*time.Second)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}
+
+func TestE2EMetadataPaneAndCatModes(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+
+	// Create a PNG image fixture
+	pngPath := filepath.Join(dir, "icon.png")
+	var pb bytes.Buffer
+	_ = png.Encode(&pb, image.NewRGBA(image.Rect(0, 0, 12, 6)))
+	_ = os.WriteFile(pngPath, pb.Bytes(), 0o600)
+
+	// 1. Metadata JSON mode (-m --json)
+	out, err := exec.Command(bin, "-m", "--json", pngPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("-m --json failed: %v\n%s", err, out)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("invalid JSON from -m --json: %v\n%s", err, out)
+	}
+	if parsed["format"] != "PNG" {
+		t.Errorf("expected format=PNG, got %v", parsed["format"])
+	}
+
+	// 2. Pane mode (--lines 2-3)
+	txtPath := filepath.Join(dir, "lines.txt")
+	_ = os.WriteFile(txtPath, []byte("one\ntwo\nthree\nfour\n"), 0o600)
+	paneOut, err := exec.Command(bin, "--no-color", "--lines", "2-3", txtPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("--lines failed: %v\n%s", err, paneOut)
+	}
+	if !strings.Contains(string(paneOut), "two") || !strings.Contains(string(paneOut), "three") || strings.Contains(string(paneOut), "four") {
+		t.Errorf("unexpected --lines 2-3 output:\n%s", paneOut)
+	}
+
+	// 3. Piped stdin cat mode
+	cmd := exec.Command(bin, "--no-color", "--cat")
+	cmd.Stdin = strings.NewReader("piped-hello\n")
+	catOut, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(catOut), "piped-hello") {
+		t.Fatalf("piped --cat failed: %v\n%s", err, catOut)
+	}
+}

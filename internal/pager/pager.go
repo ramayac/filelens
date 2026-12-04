@@ -1,0 +1,633 @@
+package pager
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/ramayac/filelens/internal/buffer"
+	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/term"
+)
+
+// Action tells the caller why the pager exited.
+type Action uint8
+
+const (
+	ActionQuit Action = iota
+	ActionFollowLink
+	ActionBack
+	ActionForward
+)
+
+// Result carries the exit Action and any follow-link target or current scroll position.
+type Result struct {
+	Action  Action
+	Link    lang.Link
+	TopLine int
+}
+
+type inputMode uint8
+
+const (
+	modeNormal inputMode = iota
+	modeSearch
+	modeFilter
+)
+
+// Pager holds the interactive text pager state.
+type Pager struct {
+	origBuf      *buffer.Buffer
+	buf          *buffer.Buffer
+	lang         lang.Language
+	cfg          config.Config
+	theme        lang.Theme
+	cache        *lang.Cache
+	topLine      int
+	horizCol     int
+	follow       bool // tail -f mode when parked at bottom (G)
+	searchQuery  string
+	filterQuery  string
+	filteredIdx  []int // 0-based line indices into buf when filterQuery != ""
+	mode         inputMode
+	promptBuf    string
+	statusMsg    string
+	transformed  bool
+	visibleLinks []lang.Link
+	focusedLink  int // index into visibleLinks, -1 when none
+	canBack      bool
+}
+
+// Options configures an interactive Pager session.
+type Options struct {
+	StartLine int
+	CanBack   bool
+}
+
+// New creates a Pager for buf and language.
+func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Options) *Pager {
+	p := &Pager{
+		origBuf:     buf,
+		buf:         buf,
+		lang:        language,
+		cfg:         cfg,
+		theme:       lang.GetTheme(cfg.Theme),
+		cache:       lang.NewCache(language),
+		topLine:     opts.StartLine,
+		focusedLink: -1,
+		canBack:     opts.CanBack,
+	}
+	// Auto-apply secret masking when --mask-secrets is set on an env/properties file.
+	if cfg.MaskSecrets {
+		if tr, ok := language.(lang.Transformer); ok && tr.ToggleKey() == 'S' {
+			p.toggleTransform()
+		}
+	}
+	return p
+}
+
+// RenderFrame renders a single viewport frame of width w and height h into out.
+// Exported for deterministic snapshot unit tests.
+func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
+	if w < 10 {
+		w = 80
+	}
+	if h < 2 {
+		h = 24
+	}
+	bodyH := h - 1
+	total := p.viewLineCount()
+	p.clampTop(bodyH)
+
+	scr := term.NewScreen(out)
+	scr.BeginFrame()
+	dst := scr.Buf()
+
+	gutterW := 0
+	if p.cfg.LineNumbers {
+		digits := numDigits(max(p.buf.LineCount(), 1))
+		if digits < 3 {
+			digits = 3
+		}
+		gutterW = digits + 3 // "123 │ "
+	}
+	textW := w - gutterW
+	if textW < 4 {
+		textW = 4
+	}
+
+	// Collect visible links for Tab / Mouse navigation.
+	p.visibleLinks = p.visibleLinks[:0]
+	lf, hasLinks := p.lang.(lang.LinkFinder)
+
+	var spans []lang.Span
+	var state lang.State
+	if p.filterQuery == "" && total > 0 {
+		state = p.cache.StateAt(p.topLine, p.buf.Line)
+	}
+
+	renderedRows := 0
+	for row := 0; row < bodyH; row++ {
+		viewIdx := p.topLine + row
+		if viewIdx >= total {
+			dst.WriteString(term.ClearEOL)
+			if !p.cfg.NoColor {
+				dst.WriteString(p.theme.LineNum)
+			}
+			dst.WriteByte('~')
+			if !p.cfg.NoColor {
+				dst.WriteString(term.Reset)
+			}
+			dst.WriteString("\r\n")
+			renderedRows++
+			continue
+		}
+
+		realLine := p.realLineIndex(viewIdx)
+		raw := p.buf.Line(realLine)
+		safe := term.SanitizeESC(term.ExpandTabs(raw, p.cfg.TabSize), p.cfg.RawANSI)
+		spans, state = p.lang.LexLine(safe, state, spans[:0])
+		matches := findMatches(safe, p.searchQuery)
+
+		var lineLinks []lang.Link
+		if hasLinks {
+			lineLinks = lf.FindLinks(safe, realLine)
+			p.visibleLinks = append(p.visibleLinks, lineLinks...)
+		}
+
+		if p.cfg.LineNumbers {
+			if !p.cfg.NoColor {
+				dst.WriteString(p.theme.LineNum)
+			}
+			fmt.Fprintf(dst, "%*d │ ", gutterW-3, realLine+1)
+			if !p.cfg.NoColor {
+				dst.WriteString(term.Reset)
+			}
+		}
+
+		// Slice horizontally if not wrapping (grapheme-safe via rivo/uniseg).
+		visibleText, _ := term.SliceCols(string(safe), p.horizCol, textW)
+		if p.horizCol == 0 && len(visibleText) == len(safe) {
+			writeHighlighted(dst, safe, spans, matches, p.theme, p.cfg.NoColor, p.focusedLink)
+		} else {
+			// When horizontally sliced/truncated, render visible slice cleanly.
+			visBytes := []byte(visibleText)
+			visSpans, _ := p.lang.LexLine(visBytes, 0, spans[:0])
+			visMatches := findMatches(visBytes, p.searchQuery)
+			writeHighlighted(dst, visBytes, visSpans, visMatches, p.theme, p.cfg.NoColor, p.focusedLink)
+		}
+
+		// Show focused link indicator if a link on this line is focused.
+		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+			fl := p.visibleLinks[p.focusedLink]
+			if fl.Line == realLine && !p.cfg.NoColor {
+				dst.WriteString(" \x1b[7m→ " + fl.Target + "\x1b[0m")
+			}
+		}
+
+		dst.WriteString(term.ClearEOL)
+		dst.WriteString("\r\n")
+		renderedRows++
+	}
+	_ = renderedRows
+
+	// Render status bar on last row.
+	p.renderStatusBar(dst, w, bodyH)
+	return scr.EndFrame()
+}
+
+func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
+	if !p.cfg.NoColor {
+		dst.WriteString(p.theme.StatusBar)
+	}
+	var status string
+	switch p.mode {
+	case modeSearch:
+		status = "/" + p.promptBuf + "_"
+	case modeFilter:
+		status = "filter: " + p.promptBuf + "_"
+	default:
+		name := filepath.Base(p.buf.Name())
+		if p.buf.Gzipped() {
+			name += " [gz]"
+		}
+		if p.transformed {
+			if tr, ok := p.lang.(lang.Transformer); ok {
+				name += " [" + tr.ToggleLabel() + "]"
+			}
+		}
+		if p.filterQuery != "" {
+			name += fmt.Sprintf(" [filter:%s (%d)]", p.filterQuery, len(p.filteredIdx))
+		}
+		if p.follow {
+			name += " [FOLLOW]"
+		}
+		total := p.viewLineCount()
+		pct := 100
+		if total > bodyH && total > 0 {
+			pct = ((p.topLine + bodyH) * 100) / total
+			if pct > 100 {
+				pct = 100
+			}
+		}
+		right := fmt.Sprintf(" %s | %d/%d (%d%%) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, pct)
+		if p.statusMsg != "" {
+			status = " " + p.statusMsg
+		} else {
+			hints := " q:quit /:search f:filter"
+			if len(p.visibleLinks) > 0 {
+				hints += " Tab:links"
+			}
+			if p.canBack {
+				hints += " ^O:back"
+			}
+			status = " " + name + " │" + hints
+		}
+		leftW := w - term.DisplayWidth(right)
+		if leftW < 1 {
+			status, _ = term.SliceCols(status, 0, w)
+		} else {
+			leftTrim, used := term.SliceCols(status, 0, leftW)
+			pad := leftW - used
+			if pad < 0 {
+				pad = 0
+			}
+			status = leftTrim + strings.Repeat(" ", pad) + right
+		}
+	}
+
+	finalStatus, used := term.SliceCols(status, 0, w)
+	dst.WriteString(finalStatus)
+	if used < w {
+		dst.WriteString(strings.Repeat(" ", w-used))
+	}
+	if !p.cfg.NoColor {
+		dst.WriteString(term.Reset)
+	}
+	dst.WriteString(term.ClearEOL)
+}
+
+// Run executes the interactive event loop until quit or navigation action.
+func (p *Pager) Run(tty *term.TTY) (Result, error) {
+	keyCh := tty.Keys()
+
+	// Optional fsnotify live reload watcher for regular files
+	reloadCh, closeWatch := startWatcher(p.origBuf.Path())
+	defer closeWatch()
+
+	asyncCh := p.origBuf.Updates()
+
+	w, h := tty.Size()
+	if err := p.RenderFrame(tty.Out(), w, h); err != nil {
+		return Result{}, err
+	}
+
+	for {
+		select {
+		case ev, ok := <-keyCh:
+			if !ok {
+				return Result{Action: ActionQuit, TopLine: p.topLine}, nil
+			}
+			res, done := p.handleKey(ev, h-1)
+			if done {
+				return res, nil
+			}
+			w, h = tty.Size()
+			if err := p.RenderFrame(tty.Out(), w, h); err != nil {
+				return Result{}, err
+			}
+
+		case <-tty.ResizeCh():
+			w, h = tty.Size()
+			if err := p.RenderFrame(tty.Out(), w, h); err != nil {
+				return Result{}, err
+			}
+
+		case <-reloadCh:
+			if err := p.origBuf.Reload(); err == nil {
+				p.cache.Reset(p.lang)
+				if p.transformed {
+					p.applyTransform()
+				}
+				if p.filterQuery != "" {
+					p.rebuildFilter()
+				}
+				if p.follow {
+					p.goBottom(h - 1)
+				}
+				w, h = tty.Size()
+				_ = p.RenderFrame(tty.Out(), w, h)
+			}
+
+		case <-asyncCh:
+			if p.follow {
+				p.goBottom(h - 1)
+			}
+			w, h = tty.Size()
+			_ = p.RenderFrame(tty.Out(), w, h)
+		}
+	}
+}
+
+func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
+	p.statusMsg = ""
+
+	if p.mode == modeSearch || p.mode == modeFilter {
+		switch ev.Kind {
+		case term.KeyEsc, term.KeyCtrlC:
+			p.mode = modeNormal
+			p.promptBuf = ""
+		case term.KeyEnter:
+			if p.mode == modeSearch {
+				p.searchQuery = p.promptBuf
+				p.mode = modeNormal
+				if p.searchQuery != "" && !p.jumpMatch(1) {
+					p.statusMsg = "pattern not found: " + p.searchQuery
+				}
+			} else {
+				p.filterQuery = p.promptBuf
+				p.mode = modeNormal
+				p.rebuildFilter()
+				p.topLine = 0
+			}
+			p.promptBuf = ""
+		case term.KeyBackspace:
+			if len(p.promptBuf) > 0 {
+				p.promptBuf = p.promptBuf[:len(p.promptBuf)-1]
+			}
+		case term.KeyRune:
+			p.promptBuf += string(ev.Rune)
+		}
+		return Result{}, false
+	}
+
+	switch ev.Kind {
+	case term.KeyCtrlC:
+		return Result{Action: ActionQuit, TopLine: p.topLine}, true
+	case term.KeyCtrlO, term.KeyBackspace:
+		if p.canBack {
+			return Result{Action: ActionBack, TopLine: p.topLine}, true
+		}
+	case term.KeyCtrlI:
+		return Result{Action: ActionForward, TopLine: p.topLine}, true
+	case term.KeyUp, term.KeyMouseWheelUp:
+		p.follow = false
+		p.topLine--
+	case term.KeyDown, term.KeyMouseWheelDown:
+		p.topLine++
+	case term.KeyPgUp, term.KeyCtrlU:
+		p.follow = false
+		p.topLine -= max(bodyH/2, 1)
+	case term.KeyPgDn, term.KeyCtrlD:
+		p.topLine += max(bodyH/2, 1)
+	case term.KeyHome:
+		p.follow = false
+		p.topLine = 0
+	case term.KeyEnd:
+		p.goBottom(bodyH)
+		p.follow = true
+	case term.KeyLeft:
+		if p.horizCol >= 4 {
+			p.horizCol -= 4
+		} else {
+			p.horizCol = 0
+		}
+	case term.KeyRight:
+		p.horizCol += 4
+	case term.KeyTab:
+		if len(p.visibleLinks) > 0 {
+			p.focusedLink = (p.focusedLink + 1) % len(p.visibleLinks)
+		} else {
+			p.statusMsg = "no links visible"
+		}
+	case term.KeyShiftTab:
+		if len(p.visibleLinks) > 0 {
+			if p.focusedLink <= 0 {
+				p.focusedLink = len(p.visibleLinks) - 1
+			} else {
+				p.focusedLink--
+			}
+		}
+	case term.KeyEnter:
+		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+			return Result{Action: ActionFollowLink, Link: p.visibleLinks[p.focusedLink], TopLine: p.topLine}, true
+		}
+	case term.KeyMouseClick:
+		if link, ok := p.linkAtRow(ev.MouseY); ok {
+			return Result{Action: ActionFollowLink, Link: link, TopLine: p.topLine}, true
+		}
+	case term.KeyRune:
+		switch ev.Rune {
+		case 'q':
+			return Result{Action: ActionQuit, TopLine: p.topLine}, true
+		case 'j':
+			p.topLine++
+		case 'k':
+			p.follow = false
+			p.topLine--
+		case ' ':
+			p.topLine += max(bodyH-1, 1)
+		case 'b':
+			p.follow = false
+			p.topLine -= max(bodyH-1, 1)
+		case 'g':
+			p.follow = false
+			p.topLine = 0
+		case 'G':
+			p.goBottom(bodyH)
+			p.follow = true
+		case 'l':
+			p.cfg.LineNumbers = !p.cfg.LineNumbers
+		case 'w':
+			p.cfg.Wrap = !p.cfg.Wrap
+		case '/':
+			p.mode = modeSearch
+			p.promptBuf = ""
+		case 'f':
+			p.mode = modeFilter
+			p.promptBuf = p.filterQuery
+		case 'n':
+			if p.searchQuery != "" && !p.jumpMatch(1) {
+				p.statusMsg = "pattern not found"
+			}
+		case 'N':
+			if p.searchQuery != "" && !p.jumpMatch(-1) {
+				p.statusMsg = "pattern not found"
+			}
+		default:
+			if tr, ok := p.lang.(lang.Transformer); ok && ev.Rune == tr.ToggleKey() {
+				p.toggleTransform()
+			}
+		}
+	}
+	p.clampTop(bodyH)
+	return Result{}, false
+}
+
+func (p *Pager) linkAtRow(mouseY int) (lang.Link, bool) {
+	targetLine := p.realLineIndex(p.topLine + mouseY)
+	for _, l := range p.visibleLinks {
+		if l.Line == targetLine {
+			return l, true
+		}
+	}
+	return lang.Link{}, false
+}
+
+func (p *Pager) toggleTransform() {
+	if p.transformed {
+		p.buf = p.origBuf
+		p.transformed = false
+		p.cache.Reset(p.lang)
+		p.rebuildFilter()
+		return
+	}
+	p.applyTransform()
+}
+
+func (p *Pager) applyTransform() {
+	tr, ok := p.lang.(lang.Transformer)
+	if !ok {
+		return
+	}
+	out, err := tr.Transform(p.origBuf.Bytes())
+	if err != nil {
+		p.statusMsg = "transform error: " + err.Error()
+		return
+	}
+	p.buf = buffer.FromBytes(p.origBuf.Name(), out)
+	p.transformed = true
+	p.cache.Reset(p.lang)
+	p.rebuildFilter()
+}
+
+func (p *Pager) viewLineCount() int {
+	if p.filterQuery != "" {
+		return len(p.filteredIdx)
+	}
+	return p.buf.LineCount()
+}
+
+func (p *Pager) realLineIndex(viewIdx int) int {
+	if p.filterQuery != "" {
+		if viewIdx >= 0 && viewIdx < len(p.filteredIdx) {
+			return p.filteredIdx[viewIdx]
+		}
+		return 0
+	}
+	return viewIdx
+}
+
+func (p *Pager) rebuildFilter() {
+	p.filteredIdx = p.filteredIdx[:0]
+	if p.filterQuery == "" {
+		return
+	}
+	n := p.buf.LineCount()
+	for i := 0; i < n; i++ {
+		if len(findMatches(p.buf.Line(i), p.filterQuery)) > 0 {
+			p.filteredIdx = append(p.filteredIdx, i)
+		}
+	}
+}
+
+func (p *Pager) jumpMatch(dir int) bool {
+	total := p.viewLineCount()
+	if total == 0 || p.searchQuery == "" {
+		return false
+	}
+	for step := 1; step <= total; step++ {
+		idx := (p.topLine + dir*step + total) % total
+		if len(findMatches(p.buf.Line(p.realLineIndex(idx)), p.searchQuery)) > 0 {
+			p.topLine = idx
+			p.follow = false
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pager) goBottom(bodyH int) {
+	total := p.viewLineCount()
+	if total > bodyH {
+		p.topLine = total - bodyH
+	} else {
+		p.topLine = 0
+	}
+}
+
+func (p *Pager) clampTop(bodyH int) {
+	total := p.viewLineCount()
+	maxTop := total - bodyH
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	if p.topLine < 0 {
+		p.topLine = 0
+	}
+	if p.topLine > maxTop {
+		p.topLine = maxTop
+	}
+}
+
+func startWatcher(path string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	if path == "" {
+		return ch, func() {}
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return ch, func() {}
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		_ = watcher.Close()
+		return ch, func() {}
+	}
+	if err := watcher.Add(absPath); err != nil {
+		// Try watching parent directory if direct file watch fails
+		_ = watcher.Close()
+		return ch, func() {}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer watcher.Close()
+		for {
+			select {
+			case <-done:
+				return
+			case ev, ok := <-watcher.Events:
+				if !ok {
+					return
+				}
+				if ev.Op&(fsnotify.Write|fsnotify.Create) != 0 {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
+					_ = watcher.Add(absPath)
+				} else if ev.Op&(fsnotify.Rename|fsnotify.Remove) != 0 {
+					// Re-arm on atomic editor replace (vim/etc.)
+					if _, err := os.Stat(absPath); err == nil {
+						_ = watcher.Add(absPath)
+						select {
+						case ch <- struct{}{}:
+						default:
+						}
+					}
+				}
+			case _, ok := <-watcher.Errors:
+				if !ok {
+					return
+				}
+			}
+		}
+	}()
+	return ch, func() { close(done) }
+}

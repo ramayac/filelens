@@ -1,0 +1,66 @@
+# AGENTS.md — FileLens (`fl`)
+
+Guidance for AI coding agents and contributors working on **FileLens** (`filelens`, shortcut `fl`).
+
+## Project Overview
+
+FileLens is a fast, tiny, strictly **read-only** Go terminal file viewer (`less` replacement) with:
+- Zero-copy `mmap` file viewing, streaming stdin, transparent `.gz`, and non-blocking `G` live reload (`fsnotify`).
+- Modular syntax highlighting (`internal/lang/<name>`), link & Go-import navigation (`internal/nav`), grapheme-safe emoji/CJK rendering (`rivo/uniseg`), and ESC sanitization.
+- Read-only `.zip` inspection with in-memory drill-down (`internal/archive`).
+- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`) (`internal/image`).
+- Pure-Go MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tag + cover-art viewer (`internal/audio`).
+- Unified `-m` / `--meta` (+ `--json`) metadata mode across audio, images (EXIF/PNG chunks), zip archives, and text/code (`internal/meta`).
+
+## Standard Commands (Makefile)
+
+Always prefer `make` targets for consistency:
+
+- `make build` — Build stripped static binary (`CGO_ENABLED=0`) + local `fl` symlink.
+- `make test` — Run all unit, snapshot, and real-binary PTY E2E tests.
+- `make test-unit` — Fast unit & deterministic `80x24` renderer snapshot tests (`./internal/...`).
+- `make test-e2e` — Real-binary PTY end-to-end tests (`./test/e2e/...`).
+- `make fuzz` — Run `FuzzParseArgs` for 15s.
+- `make lint` — Run `go vet ./...` and check `gofmt`.
+- `make vuln` — Run `govulncheck ./...`.
+- `make bench` — Run `-benchmem` benchmarks on hot paths.
+
+## Architecture & Directory Map
+
+```text
+cmd/filelens/main.go       # Entry point, 12-factor config, mode dispatch & history loop
+internal/
+  config/                  # Pure Parse(args, getenv) + FuzzParseArgs (NO_COLOR, FILELENS_*)
+  buffer/                  # Read-only mmap, []int64 line-offset index, async stdin, .gz
+  term/                    # Raw mode, single shared tty.Keys() reader, ANSI Screen, uniseg
+  pager/                   # Viewport, scrolling, smartcase search, filter, live reload
+  lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
+    golang/ json/ markdown/ html/ csv/ makefile/ dockerfile/ env/
+    all/                   # Explicit language registry (no init() side effects)
+  nav/                     # Back/forward history stack + MD/HTML/Go import link resolver
+  archive/                 # Read-only archive/zip Central Directory inspector + drill-down
+  image/                   # Kitty Graphics + 24-bit TrueColor half-block renderer
+  audio/                   # Zero-dep MP3 & FLAC header/tag/cover-art parsers
+  meta/                    # Unified metadata extractor (EXIF, PNG, audio, zip, text) + JSON/table
+  hex/                     # Canonical hex + ASCII dump fallback for binary files
+test/e2e/                  # Real-binary PTY end-to-end scenarios (creack/pty, test-only)
+```
+
+## How to Add a New Language Module
+
+1. Create `internal/lang/<name>/<name>.go` implementing `lang.Language`:
+   - `Name() string`
+   - `Match(filename string, firstLine []byte) bool`
+   - `LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.Span, lang.State)`
+2. Optionally implement `lang.LinkFinder` (for navigable links) and/or `lang.Transformer` (for on-the-fly view toggles like JSON `p`, CSV `t`, `.env` `S`).
+3. Register it explicitly in `internal/lang/all/all.go`.
+4. Add unit tests in `internal/lang/all/all_test.go` (or package-local `*_test.go`) covering multiline state transitions and edge cases.
+
+## Core Invariants & Engineering Rules
+
+- **Strictly read-only**: Never write, extract, or mutate user files on disk.
+- **12-Factor CLI**: Configuration comes strictly from environment variables (`NO_COLOR`, `TERM`, `FILELENS_*`) and CLI flags. Diagnostics/errors go to `stderr` only; `stdout` is strictly for rendered/piped output.
+- **Single TTY key reader**: Never call `tty.In().Read()` directly from views — always consume `tty.Keys()` so nested views (pager ↔ link ↔ zip ↔ image) never race over stdin.
+- **Keep the binary tiny and CGO-free**: Avoid heavy frameworks (no Chroma, Bubbletea, Cobra, or CGO). Prefer stdlib + zero-dependency pure-Go parsers.
+- **Supply-chain hygiene**: Every GitHub Action in `.github/workflows/` MUST be pinned to a full 40-character commit SHA with least-privilege `permissions:`.
+- **Testing requirement**: Every new feature or bug fix must include unit tests, and any interactive flow change must be covered by `test/e2e/e2e_test.go`.
