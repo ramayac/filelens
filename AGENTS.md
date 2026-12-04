@@ -65,6 +65,7 @@ test/e2e/                  # Real-binary PTY end-to-end scenarios (creack/pty, t
 - **Strictly read-only & DoS-hardened**: Never write, extract, or mutate user files on disk. Reject device nodes (`/dev/zero`, `/dev/urandom`, except `/dev/null`), sockets, and directories; cap gzip decompression at 64 MiB and archive listings at 100,000 entries.
 - **12-Factor CLI**: Configuration comes strictly from environment variables (`NO_COLOR`, `TERM`, `FILELENS_*`) and CLI flags. Diagnostics/errors go to `stderr` only; `stdout` is strictly for rendered/piped output.
 - **Single TTY key reader**: Never call `tty.In().Read()` directly from views — always consume `tty.Keys()` so nested views (pager ↔ link ↔ zip ↔ image) never race over stdin.
+- **Kitty / Ghostty Graphics Protocol**: Always include `q=2` (quiet) in Kitty sequences, clear placements with `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and `defer` exit, and swallow APC/DCS/OSC terminal responses in `term.ParseKey`. Use `Home` (not `Alt+Up`) for back/parent navigation on macOS Ghostty.
 - **Keep the binary tiny and CGO-free**: Avoid heavy frameworks (no Chroma, Bubbletea, Cobra, or CGO). Prefer stdlib + zero-dependency pure-Go parsers.
 - **Supply-chain hygiene**: Every GitHub Action in `.github/workflows/` MUST be pinned to a full 40-character commit SHA with least-privilege `permissions:`.
 - **Testing requirement**: Every new feature or bug fix must include unit tests, and any interactive flow change must be covered by `test/e2e/e2e_test.go`.
