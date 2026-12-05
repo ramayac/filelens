@@ -186,9 +186,19 @@ func (s sortMode) String() string {
 	}
 }
 
-// Run starts the interactive read-only zip inspector TUI.
+// NavAction describes how the archive inspector exited.
+type NavAction int
+
+const (
+	NavQuit NavAction = iota
+	NavPrevSibling
+	NavNextSibling
+	NavParentDir
+)
+
+// Run starts the interactive read-only zip/ISO inspector TUI.
 // Pressing Enter on a file invokes onOpen(entryName, entryBytes).
-func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) error {
+func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) (NavAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 	selected := 0
 	top := 0
@@ -300,6 +310,9 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			dst.WriteString(theme.StatusBar)
 		}
 		footer := " Enter:inspect  /:filter  s:sort  q:quit (read-only)"
+		if cfg.Browse {
+			footer = " Enter:inspect  ←/→:sibling  Home/u:dir  /:filter  s:sort  q:quit"
+		}
 		if filtering {
 			footer = "/" + filter + "_"
 		} else if statusMsg != "" {
@@ -318,7 +331,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 	}
 
 	if err := render(); err != nil {
-		return err
+		return NavQuit, err
 	}
 
 	keyCh := tty.Keys()
@@ -328,12 +341,12 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return err
+				return NavQuit, err
 			}
 			continue
 		case k, ok := <-keyCh:
 			if !ok {
-				return nil
+				return NavQuit, nil
 			}
 			ev = k
 		}
@@ -355,14 +368,27 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 				selected, top = 0, 0
 			}
 			if err := render(); err != nil {
-				return err
+				return NavQuit, err
 			}
 			continue
 		}
 
 		switch ev.Kind {
-		case term.KeyCtrlC, term.KeyEsc, term.KeyHome:
-			return nil
+		case term.KeyCtrlC, term.KeyEsc:
+			return NavQuit, nil
+		case term.KeyHome:
+			if cfg.Browse {
+				return NavParentDir, nil
+			}
+			return NavQuit, nil
+		case term.KeyLeft:
+			if cfg.Browse {
+				return NavPrevSibling, nil
+			}
+		case term.KeyRight:
+			if cfg.Browse {
+				return NavNextSibling, nil
+			}
 		case term.KeyUp, term.KeyMouseWheelUp:
 			if selected > 0 {
 				selected--
@@ -390,7 +416,11 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		case term.KeyRune:
 			switch ev.Rune {
 			case 'q':
-				return nil
+				return NavQuit, nil
+			case 'u':
+				if cfg.Browse {
+					return NavParentDir, nil
+				}
 			case 'j':
 				if selected < len(view)-1 {
 					selected++
@@ -411,7 +441,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			}
 		}
 		if err := render(); err != nil {
-			return err
+			return NavQuit, err
 		}
 	}
 }

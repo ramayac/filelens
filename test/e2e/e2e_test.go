@@ -453,3 +453,48 @@ func TestE2EMetadataPaneAndCatModes(t *testing.T) {
 		t.Fatalf("CSV aligned table --cat failed: %v\n%s", err, csvOut)
 	}
 }
+
+func TestE2EArchiveBrowseSiblingsAndHome(t *testing.T) {
+	parentDir := t.TempDir()
+	sonDir := filepath.Join(parentDir, "son")
+	if err := os.MkdirAll(sonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.zip", "b.zip", "c.zip"} {
+		var zb bytes.Buffer
+		zw := zip.NewWriter(&zb)
+		w, _ := zw.Create("entry_" + strings.TrimSuffix(name, ".zip") + ".txt")
+		_, _ = w.Write([]byte("content of " + name))
+		_ = zw.Close()
+		if err := os.WriteFile(filepath.Join(sonDir, name), zb.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := startPTY(t, "--no-color", parentDir)
+	s.waitFor("son/", 2*time.Second)
+
+	// Enter son/ directory
+	s.send("\r")
+	s.waitFor("a.zip", 2*time.Second)
+
+	// Enter a.zip
+	s.send("\r")
+	s.waitFor("entry_a.txt", 2*time.Second)
+
+	// Right arrow moves to sibling b.zip
+	s.send("\x1b[C")
+	s.waitFor("entry_b.txt", 2*time.Second)
+
+	// Left arrow moves back to a.zip
+	s.send("\x1b[D")
+	s.waitFor("entry_a.txt", 2*time.Second)
+
+	// Home exits archive back to son/ directory (does NOT exit filelens)
+	s.send("\x1b[H")
+	s.waitFor("c.zip", 2*time.Second)
+
+	// Quit cleanly from directory view
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}

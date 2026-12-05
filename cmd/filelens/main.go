@@ -343,12 +343,15 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			err = archive.Run(tty, listing, cfg, func(entryName string, entryData []byte) error {
+			act, err := archive.Run(tty, listing, cfg, func(entryName string, entryData []byte) error {
 				return viewInMemory(tty, entryName, entryData, cfg, reg)
 			})
 			_ = listing.Close()
 			if err != nil {
 				return err
+			}
+			if handleArchiveBrowse(&curPath, &startLine, &anchor, act) {
+				continue
 			}
 			if popOrExit(curPath, 0) {
 				continue
@@ -572,12 +575,27 @@ func handleMediaBrowse(curPath *string, startLine *int, anchor *string, act imag
 	return false
 }
 
+func handleArchiveBrowse(curPath *string, startLine *int, anchor *string, act archive.NavAction) bool {
+	switch act {
+	case archive.NavPrevSibling:
+		return handleMediaBrowse(curPath, startLine, anchor, imageview.NavPrevSibling)
+	case archive.NavNextSibling:
+		return handleMediaBrowse(curPath, startLine, anchor, imageview.NavNextSibling)
+	case archive.NavParentDir:
+		return handleMediaBrowse(curPath, startLine, anchor, imageview.NavParentDir)
+	}
+	return false
+}
+
 func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry) error {
 	if archive.IsZip(data) {
 		if listing, err := archive.FromBytes(name, data); err == nil {
-			return archive.Run(tty, listing, cfg, func(n string, d []byte) error {
-				return viewInMemory(tty, n, d, cfg, reg)
+			cfgNested := cfg
+			cfgNested.Browse = false
+			_, err = archive.Run(tty, listing, cfgNested, func(n string, d []byte) error {
+				return viewInMemory(tty, n, d, cfgNested, reg)
 			})
+			return err
 		}
 	}
 	if _, ok := audio.SniffFormat(name, data); ok {
