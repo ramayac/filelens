@@ -2,6 +2,7 @@ package pdfview
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ramayac/filelens/internal/config"
 	imageview "github.com/ramayac/filelens/internal/image"
@@ -19,7 +21,10 @@ import (
 	"github.com/ramayac/filelens/internal/term"
 )
 
-const maxPDFTextPages = 500
+const (
+	maxPDFTextPages = 500
+	pdfToolTimeout  = 10 * time.Second
+)
 
 // Document holds extracted PDF metadata and per-page plain text.
 type Document struct {
@@ -168,7 +173,9 @@ func EnrichFromPoppler(pdfPath string, doc *Document) {
 		}
 		return
 	}
-	out, err := exec.Command(pdfinfoBin, pdfPath).Output()
+	ctxInfo, cancelInfo := context.WithTimeout(context.Background(), pdfToolTimeout)
+	defer cancelInfo()
+	out, err := exec.CommandContext(ctxInfo, pdfinfoBin, pdfPath).Output()
 	if err != nil {
 		if doc.NumPages == 0 && VisualTool() != "" {
 			doc.NumPages = 1
@@ -202,7 +209,10 @@ func EnrichFromPoppler(pdfPath string, doc *Document) {
 	// If pure-Go text extraction failed (e.g. AES-encrypted PDF 1.7), fall back to pdftotext.
 	if len(doc.Pages) == 0 && doc.ParseErr != "" {
 		if pdftotextBin, err := exec.LookPath("pdftotext"); err == nil {
-			if rawTxt, err := exec.Command(pdftotextBin, pdfPath, "-").Output(); err == nil && len(bytes.TrimSpace(rawTxt)) > 0 {
+			ctxTxt, cancelTxt := context.WithTimeout(context.Background(), pdfToolTimeout)
+			rawTxt, err := exec.CommandContext(ctxTxt, pdftotextBin, pdfPath, "-").Output()
+			cancelTxt()
+			if err == nil && len(bytes.TrimSpace(rawTxt)) > 0 {
 				rawPages := strings.Split(string(rawTxt), "\f")
 				for _, rp := range rawPages {
 					trimmed := strings.TrimSpace(rp)
@@ -247,12 +257,15 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 	pageStr := strconv.Itoa(page)
 	outPNG := filepath.Join(tmpDir, "page.png")
 
+	ctx, cancel := context.WithTimeout(context.Background(), pdfToolTimeout)
+	defer cancel()
+
 	var cmd *exec.Cmd
 	if tool == "pdftoppm" {
 		prefix := filepath.Join(tmpDir, "page")
-		cmd = exec.Command("pdftoppm", "-png", "-r", "150", "-f", pageStr, "-l", pageStr, "-singlefile", pdfPath, prefix)
+		cmd = exec.CommandContext(ctx, "pdftoppm", "-png", "-r", "150", "-f", pageStr, "-l", pageStr, "-singlefile", pdfPath, prefix)
 	} else {
-		cmd = exec.Command("mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr)
+		cmd = exec.CommandContext(ctx, "mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))

@@ -58,9 +58,15 @@ func Interpret(strm Value, do func(stk *Stack, op string)) {
 	b.allowStream = false
 	var stk Stack
 	var dicts []dict
+	const maxInterpretTokens = 2_000_000
+	tokens := 0
 
 Reading:
 	for {
+		tokens++
+		if tokens > maxInterpretTokens {
+			break
+		}
 		tok := b.readToken()
 		if tok == io.EOF {
 			break

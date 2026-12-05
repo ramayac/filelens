@@ -190,9 +190,30 @@ const (
 	NavParentDir
 )
 
+// MaxImagePixels caps decoded image pixel count (100 MP ≈ 400 MiB RGBA)
+// to defend against image decompression bombs.
+const MaxImagePixels int64 = 100_000_000
+
+// DecodeSafe checks image dimensions with DecodeConfig before decoding pixels,
+// rejecting images whose uncompressed RGBA footprint exceeds MaxImagePixels.
+func DecodeSafe(data []byte) (image.Image, string, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, "", fmt.Errorf("invalid image dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+	if int64(cfg.Width) > MaxImagePixels/int64(cfg.Height) {
+		return nil, "", fmt.Errorf("image too large (%dx%d exceeds %d megapixel limit)",
+			cfg.Width, cfg.Height, MaxImagePixels/1_000_000)
+	}
+	return image.Decode(bytes.NewReader(data))
+}
+
 // Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
 func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) (NavAction, error) {
-	img, format, err := image.Decode(bytes.NewReader(data))
+	img, format, err := DecodeSafe(data)
 	if err != nil {
 		return NavQuit, fmt.Errorf("decode image: %w", err)
 	}

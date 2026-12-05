@@ -1,6 +1,9 @@
 package imageview
 
 import (
+	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"strings"
@@ -67,5 +70,28 @@ func TestEncodeKittyAspectRatioModes(t *testing.T) {
 	}
 	if strings.Contains(origSeq, ",c=") || strings.Contains(origSeq, ",r=") {
 		t.Errorf("ModeOrig should omit c= and r=, got: %q", origSeq)
+	}
+}
+
+func TestDecodeSafeRejectsPixelBomb(t *testing.T) {
+	// Build a minimal PNG signature + IHDR claiming 20000x20000 pixels (400 MP > 100 MP cap).
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], 20000)
+	binary.BigEndian.PutUint32(ihdr[4:8], 20000)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 6 // RGBA
+	var chunkLen [4]byte
+	binary.BigEndian.PutUint32(chunkLen[:], uint32(len(ihdr)))
+	buf.Write(chunkLen[:])
+	chunk := append([]byte("IHDR"), ihdr...)
+	buf.Write(chunk)
+	var crc [4]byte
+	binary.BigEndian.PutUint32(crc[:], crc32.ChecksumIEEE(chunk))
+	buf.Write(crc[:])
+
+	if _, _, err := DecodeSafe(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected pixel-bomb rejection error, got: %v", err)
 	}
 }

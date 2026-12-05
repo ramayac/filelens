@@ -7,12 +7,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/ramayac/filelens/internal/archive"
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/fsnav"
+	"github.com/ramayac/filelens/internal/guard"
 	"github.com/ramayac/filelens/internal/hex"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
@@ -63,6 +65,7 @@ func run(args []string) int {
 	}
 
 	reg := all.DefaultRegistry()
+	guard.ApplyMemoryLimit(os.Getenv)
 
 	// 1. Unified metadata-only mode (-m / --meta / --json)
 	if cfg.MetaOnly {
@@ -257,7 +260,7 @@ func emitBuffer(buf *buffer.Buffer, cfg config.Config, reg *lang.Registry) int {
 	}
 	language := reg.Detect(buf.Name(), firstLine)
 
-	if tr, ok := language.(lang.Transformer); ok {
+	if tr, ok := language.(lang.Transformer); ok && buf.Size() <= guard.MaxTransformBytes {
 		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
 			if masked, err := tr.Transform(buf.Bytes()); err == nil {
 				buf = buffer.FromBytes(buf.Name(), masked)
@@ -415,7 +418,10 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 
 		if pdfview.Sniff(head) {
 			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
-				if doc, err := pdfview.Parse(curPath, raw); err == nil {
+				stopWatch := guard.WatchOperation(cfg.Debug, "pdf.Parse:"+filepath.Base(curPath), 5*time.Second)
+				doc, err := pdfview.Parse(curPath, raw)
+				stopWatch()
+				if err == nil {
 					pdfview.EnrichFromPoppler(curPath, doc)
 					pdfDoc = doc
 					origBuf = buffer.FromBytes(curPath+" [pdf]", pdfview.RenderText(doc))
