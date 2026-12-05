@@ -60,10 +60,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify dependencies & run govulncheck
+      - name: Verify dependencies, install wiki-engine & run govulncheck
         run: |
           go mod verify
           go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install github.com/ramayac/go-wiki-engine/cmd/wiki-engine@v1.7.0
           govulncheck ./...
 
       - name: Run full test suite
