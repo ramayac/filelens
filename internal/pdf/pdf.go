@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dslipak/pdf"
 	"github.com/ramayac/filelens/internal/config"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
+	pdf "github.com/ramayac/filelens/internal/pdf/gopdf"
 	"github.com/ramayac/filelens/internal/term"
 )
 

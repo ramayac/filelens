@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // buildMinimalPDF builds a valid 1-page PDF 1.4 document with Info metadata and plain text.
@@ -92,5 +93,45 @@ func TestParseFallbackOnUnsupportedPDF(t *testing.T) {
 	}
 	if doc == nil || doc.Version != "1.7" {
 		t.Fatalf("expected Version 1.7 fallback doc, got %+v", doc)
+	}
+}
+
+func TestParseCorruptFlateStreamDoesNotHang(t *testing.T) {
+	// A FlateDecode content stream with invalid zlib data triggers an error in
+	// strm.Reader(), which caused dslipak/pdf's buffer.reload() to loop forever.
+	var buf bytes.Buffer
+	var offsets []int
+	buf.WriteString("%PDF-1.4\n")
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	badStream := "\x78\x9c\x01\x05\x00\xfa\xffhel" // valid zlib header, truncated deflate block
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>")
+	writeObj(4, fmt.Sprintf("<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", len(badStream), badStream))
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		doc, err := Parse("corrupt-flate.pdf", buf.Bytes())
+		if err != nil {
+			t.Errorf("expected graceful parse, got err=%v", err)
+		}
+		if doc == nil || doc.NumPages != 1 {
+			t.Errorf("expected 1 page, got %+v", doc)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Parse hung on corrupt FlateDecode stream")
 	}
 }
