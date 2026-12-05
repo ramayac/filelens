@@ -19,11 +19,21 @@ A fast, tiny, strictly read-only terminal file viewer and inspector written in G
 
 ## Install
 
+### Go Install
+
+```bash
+go install github.com/ramayac/filelens/cmd/filelens@latest
+# Optional: create the short 'fl' alias next to filelens
+ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
+```
+
+### Release Archive
+
 Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases):
 
 ```bash
 # Example (Linux amd64)
-tar -xzf filelens_0.1.0_linux_amd64.tar.gz
+tar -xzf filelens_<version>_linux_amd64.tar.gz
 sudo install -m755 filelens /usr/local/bin/filelens
 sudo ln -sf /usr/local/bin/filelens /usr/local/bin/fl
 
@@ -94,7 +104,7 @@ All settings are controlled via environment variables and CLI flags (flags take 
 ```bash
 make help        # List all targets
 make test        # Run unit, snapshot, and PTY E2E tests
-make lint        # Run go vet and gofmt check
+make lint        # Run go vet, gofmt, and wiki-engine lint check
 make vuln        # Run govulncheck
 make fuzz        # Run FuzzParseArgs
 ```

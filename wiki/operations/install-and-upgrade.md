@@ -23,6 +23,16 @@ related:
 ---
 # Installation, Self-Upgrade, and Hardening Runbook
 
+## Install with Go
+
+Install the latest release binary with `go install`:
+
+```bash
+go install github.com/ramayac/filelens/cmd/filelens@latest
+# Optional: create the short 'fl' alias
+ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
+```
+
 ## Install from Release Archive
 
 FileLens ships static `CGO_ENABLED=0` `.tar.gz` archives for 64-bit Linux and macOS (`amd64` and `arm64`).
