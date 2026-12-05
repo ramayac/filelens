@@ -176,7 +176,8 @@ type DirResult struct {
 }
 
 // RunDir runs a strictly read-only interactive directory browser starting in dir.
-func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
+// When selectName is not empty, the cursor starts on the entry with that name.
+func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult, error) {
 	curDir, err := filepath.Abs(dir)
 	if err != nil {
 		return DirResult{}, err
@@ -192,6 +193,7 @@ func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
 
 	var allEntries []Entry
 	var truncated bool
+	pendingSelect := ""
 	loadDir := func(selectName string) error {
 		entries, trunc, err := ListDir(curDir, showHidden)
 		if err != nil {
@@ -201,18 +203,11 @@ func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
 		truncated = trunc
 		selected, top = 0, 0
 		filter = ""
-		if selectName != "" {
-			for i, e := range allEntries {
-				if e.Name == selectName {
-					selected = i
-					break
-				}
-			}
-		}
+		pendingSelect = selectName
 		return nil
 	}
 
-	if err := loadDir(""); err != nil {
+	if err := loadDir(selectName); err != nil {
 		return DirResult{}, err
 	}
 
@@ -225,6 +220,16 @@ func RunDir(tty *term.TTY, dir string, cfg config.Config) (DirResult, error) {
 			}
 		}
 		sortEntries(out, sortBy)
+		// Place the cursor on the requested entry in the sorted view.
+		if pendingSelect != "" {
+			for i, e := range out {
+				if e.Name == pendingSelect {
+					selected = i
+					break
+				}
+			}
+			pendingSelect = ""
+		}
 		return out
 	}
 

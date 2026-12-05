@@ -314,13 +314,16 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		return false
 	}
 
+	prevPath := ""
 	for {
 		debugLog(cfg, "opening %s (line=%d anchor=%q browse=%v)", curPath, startLine, anchor, cfg.Browse)
+		lastPath := prevPath
+		prevPath = curPath
 
 		// 0. Directory target -> read-only directory browser (auto-enables Browse Mode)
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
-			dRes, err := fsnav.RunDir(tty, curPath, cfg)
+			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg)
 			if err != nil {
 				return err
 			}
@@ -573,6 +576,20 @@ func handleMediaBrowse(curPath *string, startLine *int, anchor *string, act imag
 		}
 	}
 	return false
+}
+
+// dirCursorName returns the base name of lastPath when lastPath is a direct
+// child of dir, so the directory browser keeps the cursor on the last viewed file.
+func dirCursorName(dir, lastPath string) string {
+	if lastPath == "" {
+		return ""
+	}
+	absDir, err1 := filepath.Abs(dir)
+	absLast, err2 := filepath.Abs(lastPath)
+	if err1 != nil || err2 != nil || filepath.Dir(absLast) != absDir {
+		return ""
+	}
+	return filepath.Base(absLast)
 }
 
 func handleArchiveBrowse(curPath *string, startLine *int, anchor *string, act archive.NavAction) bool {
