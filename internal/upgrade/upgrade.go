@@ -153,6 +153,10 @@ func runWithOptions(baseURL, executablePath string, opts Options) (*Verification
 	if err := checkNotDowngrade(opts.CurrentVersion, tag); err != nil {
 		return report, fmt.Errorf("upgrade refused: %w", err)
 	}
+	if isAlreadyUpToDate(opts.CurrentVersion, tag) {
+		fmt.Fprintf(os.Stderr, "already at latest version %s; no upgrade needed\n", tag)
+		return report, nil
+	}
 
 	if opts.FromSource {
 		report.Mode = "from_source"
@@ -348,6 +352,15 @@ func (a semver) less(b semver) bool {
 		return a.patch < b.patch
 	}
 	return a.pre && !b.pre
+}
+
+func isAlreadyUpToDate(current, tag string) bool {
+	if strings.Contains(current, "dirty") {
+		return false
+	}
+	cur, ok1 := parseSemver(buildSuffix.ReplaceAllString(current, ""))
+	latest, ok2 := parseSemver(tag)
+	return ok1 && ok2 && cur == latest
 }
 
 func checkNotDowngrade(current, tag string) error {

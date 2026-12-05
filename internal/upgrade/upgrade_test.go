@@ -195,3 +195,38 @@ func TestDowngradeAndInvalidTagRefused(t *testing.T) {
 		t.Errorf("dev build should allow upgrade: %v", err)
 	}
 }
+
+func TestUpgradeAlreadyAtLatestSkipsDownload(t *testing.T) {
+	origTok := tokenProvider
+	defer func() { tokenProvider = origTok }()
+	tokenProvider = func() string { return "" }
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/releases/tag/v0.2.2", http.StatusFound)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected download request when already at latest version: %s", r.URL.Path)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, curVer := range []string{"0.2.2", "v0.2.2"} {
+		dest := filepath.Join(t.TempDir(), "filelens")
+		_ = os.WriteFile(dest, []byte("current-bin"), 0o755)
+
+		rep, err := runWithOptions(srv.URL, dest, Options{CurrentVersion: curVer})
+		if err != nil {
+			t.Fatalf("expected no error when already at %s, got: %v", curVer, err)
+		}
+		if rep.Tag != "v0.2.2" {
+			t.Errorf("expected tag v0.2.2, got %q", rep.Tag)
+		}
+		if rep.ChecksumStatus != StatusSkipped {
+			t.Errorf("expected checksum status skipped, got %q", rep.ChecksumStatus)
+		}
+		if got, _ := os.ReadFile(dest); string(got) != "current-bin" {
+			t.Errorf("binary should not be modified, got %q", got)
+		}
+	}
+}
