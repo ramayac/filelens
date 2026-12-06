@@ -20,6 +20,7 @@ import (
 	"github.com/ramayac/filelens/internal/archive"
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
+	"github.com/ramayac/filelens/internal/epub"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	pdfview "github.com/ramayac/filelens/internal/pdf"
@@ -178,6 +179,21 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 		info.Format = imgFmt
 		extractImageMeta(imgFmt, data, info)
 		return info, nil
+	}
+
+	// 2b. EPUB books (before generic ZIP because EPUB is a ZIP container)
+	if epub.Sniff(path, data) {
+		if book, err := epub.Parse(path, data); err == nil {
+			info.Format = "EPUB"
+			info.Properties["chapters"] = strconv.Itoa(len(book.Chapters))
+			if len(book.CoverData) > 0 {
+				info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", book.CoverMIME, archive.HumanSize(uint64(len(book.CoverData))))
+			}
+			for k, v := range book.Tags {
+				info.Tags[k] = v
+			}
+			return info, nil
+		}
 	}
 
 	// 3. Zip archives

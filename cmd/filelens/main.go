@@ -13,6 +13,7 @@ import (
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/epub"
 	"github.com/ramayac/filelens/internal/fsnav"
 	"github.com/ramayac/filelens/internal/guard"
 	"github.com/ramayac/filelens/internal/hex"
@@ -185,6 +186,14 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
+		if epub.Sniff(path, head) {
+			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
+				if book, err := epub.Parse(path, raw); err == nil {
+					_, _ = os.Stdout.Write(epub.RenderMarkdown(book))
+					continue
+				}
+			}
+		}
 		if archive.IsZip(head) {
 			listing, err := archive.Open(path)
 			if err != nil {
@@ -343,7 +352,9 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		}
 
 		// 1. Zip or ISO 9660 archive (read-only inspector with in-memory drill-down)
-		isZip := archive.IsZip(head)
+		// EPUB files are ZIP containers handled as books in section 4 below.
+		isEPUB := epub.Sniff(curPath, head)
+		isZip := archive.IsZip(head) && !isEPUB
 		if isZip || archive.IsISOFile(curPath) {
 			listing, err := openArchive(curPath, isZip)
 			if err != nil {
@@ -411,12 +422,29 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		}
 
-		// 4. PDF, BitTorrent (.torrent), Text, Code, Gzip, or Binary (hex dump)
+		// 4. PDF, EPUB, BitTorrent (.torrent), Text, Code, Gzip, or Binary (hex dump)
 		var origBuf, viewBuf *buffer.Buffer
 		var language lang.Language = lang.Plain{}
 		var pdfDoc *pdfview.Document
+		var epubBook *epub.Book
+		pagerCfg := cfg
 
-		if pdfview.Sniff(head) {
+		if isEPUB {
+			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
+				stopWatch := guard.WatchOperation(cfg.Debug, "epub.Parse:"+filepath.Base(curPath), 5*time.Second)
+				book, err := epub.Parse(curPath, raw)
+				stopWatch()
+				if err == nil {
+					epubBook = book
+					origBuf = buffer.FromBytes(curPath+" [epub]", epub.RenderMarkdown(book))
+					viewBuf = origBuf
+					language = reg.Detect("book.md", nil)
+					pagerCfg.Wrap = true
+				}
+			}
+		}
+
+		if origBuf == nil && pdfview.Sniff(head) {
 			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
 				stopWatch := guard.WatchOperation(cfg.Debug, "pdf.Parse:"+filepath.Base(curPath), 5*time.Second)
 				doc, err := pdfview.Parse(curPath, raw)
@@ -465,12 +493,12 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		if cfg.Browse {
 			sibBadge = fsnav.SiblingBadge(curPath, false)
 		}
-		p := pager.New(viewBuf, language, cfg, pager.Options{
+		p := pager.New(viewBuf, language, pagerCfg, pager.Options{
 			StartLine:     startLine,
 			CanBack:       history.CanBack(),
 			CanForward:    history.CanForward(),
 			MultiFile:     multiFile,
-			AllowVisual:   pdfDoc != nil,
+			AllowVisual:   pdfDoc != nil || (epubBook != nil && len(epubBook.CoverData) > 0),
 			SiblingBadge:  sibBadge,
 			InitialStatus: statusMsg,
 		})
@@ -523,6 +551,17 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				curPath, startLine, anchor = filepath.Dir(abs), 0, ""
 			}
 		case pager.ActionToggleVisual:
+			if epubBook != nil && len(epubBook.CoverData) > 0 {
+				var metaLines []string
+				if mi, err := meta.Extract(curPath, nil, reg); err == nil {
+					metaLines = meta.FormatLines(mi)
+				}
+				covCfg := cfg
+				covCfg.Browse = false
+				_, _ = imageview.Run(tty, filepath.Base(curPath)+" [cover]", epubBook.CoverData, metaLines, covCfg)
+				startLine = res.TopLine
+				continue
+			}
 			if pdfDoc != nil {
 				if pdfview.VisualTool() == "" {
 					statusMsg = "visual PDF requires pdftoppm (brew install poppler) or mutool"
@@ -611,6 +650,15 @@ func handleArchiveBrowse(curPath *string, startLine *int, anchor *string, act ar
 }
 
 func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry) error {
+	if epub.Sniff(name, data) {
+		if book, err := epub.Parse(name, data); err == nil {
+			buf := buffer.FromBytes(name+" [epub]", epub.RenderMarkdown(book))
+			cfgWrap := cfg
+			cfgWrap.Wrap = true
+			_, err := pager.New(buf, reg.Detect("book.md", nil), cfgWrap, pager.Options{CanBack: true}).Run(tty)
+			return err
+		}
+	}
 	if archive.IsZip(data) {
 		if listing, err := archive.FromBytes(name, data); err == nil {
 			cfgNested := cfg

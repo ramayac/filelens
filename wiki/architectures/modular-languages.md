@@ -51,4 +51,4 @@ Each supported text format lives in its own package under `internal/lang/<name>`
 2. Add `lang.LinkFinder` or `lang.Transformer` if the format needs links or view toggles.
 3. Register the module in `internal/lang/all/all.go`.
 4. Add unit tests in `internal/lang/all/all_test.go` or a package-local `*_test.go` file.
-5. Update `docs/SUPPORTED_FILES.md`.
+5. Update [supported-files.md](supported-files.md).

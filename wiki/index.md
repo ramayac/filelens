@@ -12,6 +12,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [prologue/schema.md](prologue/schema.md) | Required structure and maintenance contract.
 - [prologue/phases.md](prologue/phases.md) | Phase rollout plan.
 - [prologue/repo-map.md](prologue/repo-map.md) | Current repo architecture and build path.
+- [prologue/plans-and-safeguards.md](prologue/plans-and-safeguards.md) | Implemented CPU/RAM/loop safeguards and planned HEIC image reader design.
 - [prologue/log.md](prologue/log.md) | Append-only timeline of wiki maintenance.
 
 ## Operations
@@ -27,6 +28,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [architectures/pager-and-buffer.md](architectures/pager-and-buffer.md) | Zero-GC line index, 4 MiB mmap threshold, single TTY key reader, and ANSI renderer.
 - [architectures/modular-languages.md](architectures/modular-languages.md) | Explicit language registry, checkpoint cache, capability interfaces, and 12 built-in modules.
 - [architectures/inspectors-and-navigation.md](architectures/inspectors-and-navigation.md) | Read-only ZIP/ISO/image/audio/torrent inspectors, metadata mode, link history, and Browse Mode.
+- [architectures/supported-files.md](architectures/supported-files.md) | Complete reference of text, code, book, media, archive, and binary formats.
 - [architectures/security-and-self-upgrade.md](architectures/security-and-self-upgrade.md) | DoS protections, 12-factor config, and fail-closed self-upgrade flow.
 
 ## Decisions

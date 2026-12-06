@@ -8,9 +8,12 @@ FileLens is a fast, tiny, strictly **read-only** Go terminal file viewer (`less`
 - Zero-copy `mmap` file viewing, streaming stdin, transparent `.gz`, and non-blocking `G` live reload (`fsnotify`).
 - Modular syntax highlighting (`internal/lang/<name>`), link & Go-import navigation (`internal/nav`), grapheme-safe emoji/CJK rendering (`rivo/uniseg`), and ESC sanitization.
 - Read-only `.zip` and ISO 9660 (`.iso`) inspection with in-memory drill-down (`internal/archive`, capped at 100,000 entries and 32 MiB per previewed entry).
-- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`) (`internal/image`).
+- Pure-Go EPUB book reader (`internal/epub`) with OPF metadata, spine chapters, XHTML-to-Markdown rendering, automatic word wrap, and `v` cover art view.
+- Pure-Go PDF text/metadata extractor (`internal/pdf` + `internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual pages.
+- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`, `z` scale modes, `100` MP pixel-bomb guard) (`internal/image`).
 - Pure-Go MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tag + cover-art viewer (`internal/audio`).
-- Unified `-m` / `--meta` (+ `--json`) metadata mode across audio, images (EXIF/PNG chunks), zip archives, and text/code (`internal/meta`).
+- Unified `-m` / `--meta` (+ `--json`) metadata mode across EPUB, PDF, audio, images (EXIF/PNG chunks), zip/ISO archives, torrents, and text/code (`internal/meta`).
+- Runtime CPU/RAM/loop safeguards (`internal/guard`: `FILELENS_MEM_LIMIT`, `16 MiB` transform cap, `--debug` stall watchdog).
 
 ## Standard Commands (Makefile)
 
@@ -21,7 +24,7 @@ Always prefer `make` targets for consistency:
 - `make test-unit` — Fast unit & deterministic `80x24` renderer snapshot tests (`./internal/...`).
 - `make test-e2e` — Real-binary PTY end-to-end tests (`./test/e2e/...`).
 - `make fuzz` — Run `FuzzParseArgs` for 15s.
-- `make lint` — Run `go vet ./...` and check `gofmt`.
+- `make lint` — Run `go vet ./...`, check `gofmt`, and run `wiki-engine lint`.
 - `make vuln` — Run `govulncheck ./...`.
 - `make bench` — Run `-benchmem` benchmarks on hot paths.
 
@@ -32,8 +35,11 @@ cmd/filelens/main.go       # Entry point, 12-factor config, mode dispatch & hist
 internal/
   config/                  # Pure Parse(args, getenv) + FuzzParseArgs (NO_COLOR, FILELENS_*)
   buffer/                  # Read-only mmap, []int64 line-offset index, async stdin, .gz
-  term/                    # Raw mode, single shared tty.Keys() reader, ANSI Screen, uniseg
-  pager/                   # Viewport, scrolling, smartcase search, filter, live reload
+  term/                    # Raw mode, single shared tty.Keys() reader, ANSI Screen, word wrap, uniseg
+  pager/                   # Viewport, scrolling, word wrap, smartcase search, filter, live reload
+  guard/                   # Soft heap cap (FILELENS_MEM_LIMIT), transform cap, --debug stall watchdog
+  epub/                    # Zero-dep pure-Go EPUB reader (OPF, XHTML-to-Markdown, cover art)
+  pdf/                     # Pure-Go PDF parser (internal/pdf/gopdf) + poppler/mupdf visual pages
   lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
     golang/ json/ markdown/ html/ csv/ makefile/ dockerfile/ env/
     m3u/ srt/ nfo/ letlang/

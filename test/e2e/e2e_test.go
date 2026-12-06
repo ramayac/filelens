@@ -498,3 +498,41 @@ func TestE2EArchiveBrowseSiblingsAndHome(t *testing.T) {
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }
+
+func TestE2EEPUBReaderCatAndMetadata(t *testing.T) {
+	dir := t.TempDir()
+	epubPath := filepath.Join(dir, "guide.epub")
+	var eb bytes.Buffer
+	zw := zip.NewWriter(&eb)
+	mh := &zip.FileHeader{Name: "mimetype", Method: zip.Store}
+	mw, _ := zw.CreateHeader(mh)
+	_, _ = mw.Write([]byte("application/epub+zip"))
+	cw, _ := zw.Create("META-INF/container.xml")
+	_, _ = cw.Write([]byte(`<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`))
+	ow, _ := zw.Create("content.opf")
+	_, _ = ow.Write([]byte(`<package><metadata><dc:title>Pocket Guide</dc:title><dc:creator>Ada</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`))
+	ch, _ := zw.Create("c1.xhtml")
+	_, _ = ch.Write([]byte(`<html><body><h1>Intro</h1><p>Hello from FileLens EPUB reader.</p></body></html>`))
+	_ = zw.Close()
+	if err := os.WriteFile(epubPath, eb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Interactive PTY reader renders chapter text with [wrap] enabled
+	s := startPTY(t, "--no-color", epubPath)
+	s.waitFor("Pocket Guide", 2*time.Second)
+	s.waitFor("Hello from FileLens EPUB reader.", 2*time.Second)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+
+	// 2. Non-interactive --cat and -m --json
+	bin := buildBinary(t)
+	catOut, err := exec.Command(bin, "--no-color", "--cat", epubPath).CombinedOutput()
+	if err != nil || !strings.Contains(string(catOut), "Hello from FileLens EPUB reader.") {
+		t.Fatalf("EPUB --cat failed: %v\n%s", err, catOut)
+	}
+	metaOut, err := exec.Command(bin, "-m", "--json", epubPath).CombinedOutput()
+	if err != nil || !strings.Contains(string(metaOut), `"format": "EPUB"`) {
+		t.Fatalf("EPUB -m --json failed: %v\n%s", err, metaOut)
+	}
+}

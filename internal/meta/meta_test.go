@@ -195,4 +195,22 @@ func TestExtractZipPDFTorrentBinaryAndDisk(t *testing.T) {
 	if isoInfo.Format != "ISO 9660" || isoInfo.Tags["volume_id"] != "VOL1" {
 		t.Errorf("unexpected isoMetaInfo: %+v", isoInfo)
 	}
+
+	// 8. EPUB metadata
+	var eb bytes.Buffer
+	ezw := zip.NewWriter(&eb)
+	mh := &zip.FileHeader{Name: "mimetype", Method: zip.Store}
+	mw, _ := ezw.CreateHeader(mh)
+	_, _ = mw.Write([]byte("application/epub+zip"))
+	cw, _ := ezw.Create("META-INF/container.xml")
+	_, _ = cw.Write([]byte(`<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`))
+	ow, _ := ezw.Create("content.opf")
+	_, _ = ow.Write([]byte(`<package><metadata><dc:title>Book</dc:title><dc:creator>Author</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`))
+	ch, _ := ezw.Create("c1.xhtml")
+	_, _ = ch.Write([]byte(`<html><body><h1>Ch 1</h1><p>Hello EPUB.</p></body></html>`))
+	_ = ezw.Close()
+	eInfo, err := Extract("book.epub", eb.Bytes(), reg)
+	if err != nil || eInfo.Format != "EPUB" || eInfo.Properties["chapters"] != "1" || eInfo.Tags["Title"] != "Book" {
+		t.Fatalf("unexpected EPUB meta: %+v err=%v", eInfo, err)
+	}
 }

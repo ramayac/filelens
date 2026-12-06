@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-06] ingest | Add EPUB reader, word wrap, resource guards, and migrate docs into wiki
+
+- Added `wiki/architectures/supported-files.md` (migrated from `docs/SUPPORTED_FILES.md`, updated with EPUB books, word wrap, and resource guards).
+- Added `wiki/prologue/plans-and-safeguards.md` (migrated from `docs/PLANS.md`, updated with implemented `internal/guard` safeguards and planned HEIC reader).
+- Updated `wiki/index.md`, `wiki/prologue/repo-map.md`, and `wiki/architectures/modular-languages.md`.
+
 ## [2026-12-04] ingest | Initial FileLens wiki documentation
 
 - Populated `wiki/prologue/repo-map.md` with module map and build commands.

@@ -23,15 +23,17 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `cmd/filelens/main.go` — CLI entry point, 12-factor config loading, mode dispatch, and flat interactive navigation loop.
 - `internal/config/` — Pure `Parse(args, getenv)` config parser and `FuzzParseArgs` fuzz test.
 - `internal/buffer/` — File and stream storage with 4 MiB `mmap` threshold, `[]int64` line index, transparent `.gz`, and device safety checks.
-- `internal/term/` — Raw terminal setup, single shared `tty.Keys()` reader, 64 KiB buffered ANSI renderer, and `rivo/uniseg` width slicing.
-- `internal/pager/` — Interactive text viewport, soft-wrap, smartcase search, line filter, and `fsnotify` live reload.
+- `internal/term/` — Raw terminal setup, single shared `tty.Keys()` reader, 64 KiB buffered ANSI renderer, word-boundary wrapping (`WordWrapRanges`), and `rivo/uniseg` width slicing.
+- `internal/pager/` — Interactive text viewport, word wrap (`w` / `[wrap]`), smartcase search, line filter, and `fsnotify` live reload.
+- `internal/guard/` — Soft heap memory cap (`FILELENS_MEM_LIMIT`), transformer size caps, and `--debug` stall watchdog.
+- `internal/epub/` — Zero-dependency pure-Go EPUB reader (OPF metadata, spine chapters, XHTML-to-Markdown, and cover art).
 - `internal/lang/` — Modular language interfaces (`Language`, `LinkFinder`, `Transformer`), 512-line checkpoint cache, themes, and 12 language packages.
 - `internal/nav/` — Back and forward history stack and Markdown, HTML, M3U, and Go import link resolver.
 - `internal/fsnav/` — Read-only Browse Mode (`-b` / `--browse`) for sibling stepping and directory browsing.
 - `internal/archive/` — Read-only `.zip` and ISO 9660 (`.iso`) browsers with in-memory preview.
 - `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer.
 - `internal/audio/` — Pure-Go MP3 and FLAC tag, stream info, and embedded cover-art viewer.
-- `internal/pdf/` — Pure-Go PDF text and metadata extractor with optional `pdftoppm`/`mutool` visual page mode.
+- `internal/pdf/` — Pure-Go PDF text and metadata extractor (`internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual page mode.
 - `internal/torrent/` — Pure-Go BitTorrent Bencode parser and SHA-1 InfoHash calculator.
 - `internal/meta/` — Unified `-m` / `--json` metadata extractor (JPEG EXIF, PNG chunks, audio, archives, torrents, text).
 - `internal/hex/` — Canonical 16-byte hex and ASCII dump formatter for binary files.
@@ -50,7 +52,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 ```bash
 make build      # Build static CGO_ENABLED=0 binary and fl symlink
 make test       # Run all unit, snapshot, and PTY E2E tests
-make lint       # Run go vet and gofmt checks
+make lint       # Run go vet, gofmt, and wiki-engine lint checks
 make vuln       # Run govulncheck vulnerability scan
 make fuzz       # Run FuzzParseArgs for 15 seconds
 ```
