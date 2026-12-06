@@ -137,6 +137,9 @@ func TestParseCorruptFlateStreamDoesNotHang(t *testing.T) {
 }
 
 func TestEnrichFromPoppler(t *testing.T) {
+	if VisualTool() == "" {
+		t.Skip("pdfinfo/pdftoppm not installed")
+	}
 	pdfPath := filepath.Join(t.TempDir(), "enrich.pdf")
 	if err := os.WriteFile(pdfPath, buildMinimalPDF("Enrich Title", "Enrich Author", "Enriched Poppler Text"), 0o600); err != nil {
 		t.Fatal(err)
