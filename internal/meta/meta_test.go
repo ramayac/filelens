@@ -1,14 +1,18 @@
 package meta
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ramayac/filelens/internal/archive"
 	"github.com/ramayac/filelens/internal/lang/all"
 )
 
@@ -104,5 +108,91 @@ func TestExtractTextMetadata(t *testing.T) {
 	_ = FormatTable(&tbl, info, true)
 	if !strings.Contains(tbl.String(), "Format:") || !strings.Contains(tbl.String(), "Go") {
 		t.Errorf("unexpected table output:\n%s", tbl.String())
+	}
+	lines := FormatLines(info)
+	if len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "Go") {
+		t.Errorf("unexpected FormatLines: %v", lines)
+	}
+}
+
+func TestExtractZipPDFTorrentBinaryAndDisk(t *testing.T) {
+	reg := all.DefaultRegistry()
+
+	// 1. ZIP from disk (exercises os.Stat + bounded file read + ZIP metadata)
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "pack.zip")
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	_ = zw.SetComment("zip-note")
+	w, _ := zw.Create("a.txt")
+	_, _ = w.Write([]byte("hello world hello world"))
+	_ = zw.Close()
+	if err := os.WriteFile(zipPath, zb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zInfo, err := Extract(zipPath, nil, reg)
+	if err != nil {
+		t.Fatalf("Extract zip from disk: %v", err)
+	}
+	if zInfo.Format != "ZIP" || zInfo.Properties["entries"] != "1" || zInfo.Tags["comment"] != "zip-note" {
+		t.Errorf("unexpected ZIP info: %+v", zInfo)
+	}
+
+	// 2. PDF metadata
+	pdfRaw := []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+	pInfo, err := Extract("doc.pdf", pdfRaw, reg)
+	if err != nil {
+		t.Fatalf("Extract PDF: %v", err)
+	}
+	if pInfo.Format != "PDF" || pInfo.Properties["pdf_version"] != "1.7" {
+		t.Errorf("unexpected PDF info: %+v", pInfo)
+	}
+
+	// 3. BitTorrent metadata
+	torRaw := []byte("d8:announce19:http://tracker/test7:comment4:note10:created by2:fl4:infod6:lengthi1024e4:name8:demo.iso12:piece lengthi512e6:pieces40:01234567890123456789012345678901234567897:privatei1eee")
+	tInfo, err := Extract("demo.torrent", torRaw, reg)
+	if err != nil {
+		t.Fatalf("Extract torrent: %v", err)
+	}
+	if tInfo.Format != "Torrent" || tInfo.Properties["private"] != "true" || tInfo.Tags["name"] != "demo.iso" {
+		t.Errorf("unexpected Torrent info: %+v", tInfo)
+	}
+
+	// 4. Binary fallback
+	bInfo, err := Extract("blob.bin", []byte{0x00, 0x01, 0x02, 0x03, 0xff}, reg)
+	if err != nil || bInfo.Format != "Binary" {
+		t.Fatalf("expected Binary format, got %+v err=%v", bInfo, err)
+	}
+
+	// 5. /dev/null special device
+	if nInfo, err := Extract("/dev/null", nil, reg); err != nil || nInfo.Format != "Plain Text" {
+		t.Errorf("expected /dev/null Plain Text, got %+v err=%v", nInfo, err)
+	}
+
+	// 6. FormatJSON with multiple items emits JSON array
+	var arr bytes.Buffer
+	if err := FormatJSON(&arr, []*Info{zInfo, pInfo}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []Info
+	if err := json.Unmarshal(arr.Bytes(), &decoded); err != nil || len(decoded) != 2 {
+		t.Fatalf("expected 2-element JSON array, got err=%v len=%d", err, len(decoded))
+	}
+
+	// 7. pngColorType and isoMetaInfo helpers
+	for _, ct := range []byte{0, 2, 3, 4, 6, 99} {
+		if pngColorType(ct) == "" {
+			t.Errorf("empty pngColorType(%d)", ct)
+		}
+	}
+	isoInfo := isoMetaInfo("disc.iso", 4096, "2026-01-01T00:00:00Z", &archive.Listing{
+		VolumeID:     "VOL1",
+		BlockSize:    2048,
+		Entries:      []archive.Entry{{Name: "a.txt", UncompressedSize: 10}},
+		TotalRaw:     10,
+		TotalEntries: 1,
+	})
+	if isoInfo.Format != "ISO 9660" || isoInfo.Tags["volume_id"] != "VOL1" {
+		t.Errorf("unexpected isoMetaInfo: %+v", isoInfo)
 	}
 }

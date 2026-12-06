@@ -2,10 +2,12 @@ package upgrade
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -228,5 +230,134 @@ func TestUpgradeAlreadyAtLatestSkipsDownload(t *testing.T) {
 		if got, _ := os.ReadFile(dest); string(got) != "current-bin" {
 			t.Errorf("binary should not be modified, got %q", got)
 		}
+	}
+}
+
+func TestDefaultVerifyAttestationAndGhOutput(t *testing.T) {
+	origGH := ghAttestationVerify
+	defer func() { ghAttestationVerify = origGH }()
+
+	// 1. Non-GitHub URL returns StatusUnavailable without calling gh
+	st, _, err := defaultVerifyAttestation("http://127.0.0.1:8080", "/tmp/a.tar.gz")
+	if err != nil || st != StatusUnavailable {
+		t.Fatalf("non-GitHub URL: got (%v, %v), want (unavailable, nil)", st, err)
+	}
+
+	// 2. gh CLI missing -> StatusUnavailable
+	ghAttestationVerify = func(string) (string, bool, error) { return "", false, nil }
+	st, _, err = defaultVerifyAttestation("https://github.com/ramayac/filelens", "/tmp/a.tar.gz")
+	if err != nil || st != StatusUnavailable {
+		t.Fatalf("gh missing: got (%v, %v), want (unavailable, nil)", st, err)
+	}
+
+	// 3. gh reports "no attestations found" -> StatusUnavailable
+	ghAttestationVerify = func(string) (string, bool, error) {
+		return "Error: no attestations found for subject", true, errors.New("exit 1")
+	}
+	st, _, err = defaultVerifyAttestation("https://github.com/ramayac/filelens", "/tmp/a.tar.gz")
+	if err != nil || st != StatusUnavailable {
+		t.Fatalf("no attestations: got (%v, %v), want (unavailable, nil)", st, err)
+	}
+
+	// 4. gh reports tampered/mismatched signer -> StatusFailed + error
+	ghAttestationVerify = func(string) (string, bool, error) {
+		return "verification failed: signer mismatch", true, errors.New("exit 1")
+	}
+	st, _, err = defaultVerifyAttestation("https://github.com/ramayac/filelens", "/tmp/a.tar.gz")
+	if err == nil || st != StatusFailed {
+		t.Fatalf("verification failure: got (%v, %v), want (failed, non-nil)", st, err)
+	}
+
+	// 5. gh succeeds -> StatusVerified
+	ghAttestationVerify = func(string) (string, bool, error) { return "ok", true, nil }
+	st, _, err = defaultVerifyAttestation("https://github.com/ramayac/filelens", "/tmp/a.tar.gz")
+	if err != nil || st != StatusVerified {
+		t.Fatalf("verified: got (%v, %v), want (verified, nil)", st, err)
+	}
+}
+
+func TestDefaultTokenProviderPriority(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "tok-github")
+	t.Setenv("GH_TOKEN", "tok-gh")
+	if got := defaultTokenProvider(); got != "tok-github" {
+		t.Errorf("expected GITHUB_TOKEN priority, got %q", got)
+	}
+	t.Setenv("GITHUB_TOKEN", "")
+	if got := defaultTokenProvider(); got != "tok-gh" {
+		t.Errorf("expected GH_TOKEN fallback, got %q", got)
+	}
+}
+
+func TestExtractZipAndSwapExecutable(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "filelens.zip")
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	w, err := zw.Create("filelens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("zip-binary-payload"))
+	_ = zw.Close()
+	if err := os.WriteFile(zipPath, zb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outBin := filepath.Join(dir, "extracted")
+	f, err := os.OpenFile(outBin, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = extractZipFile(zipPath, f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("extractZipFile failed: %v", err)
+	}
+	if got, _ := os.ReadFile(outBin); string(got) != "zip-binary-payload" {
+		t.Errorf("unexpected extracted binary: %q", got)
+	}
+
+	// swapExecutable replaces destination atomically
+	dest := filepath.Join(dir, "target-fl")
+	_ = os.WriteFile(dest, []byte("old"), 0o755)
+	if err := swapExecutable(outBin, dest); err != nil {
+		t.Fatalf("swapExecutable failed: %v", err)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "zip-binary-payload" {
+		t.Errorf("expected swapped payload, got %q", got)
+	}
+}
+
+func TestUpgradeFromSourceMode(t *testing.T) {
+	origTok := tokenProvider
+	origSrc := sourceInstaller
+	defer func() {
+		tokenProvider = origTok
+		sourceInstaller = origSrc
+	}()
+	tokenProvider = func() string { return "" }
+
+	var installedPkg string
+	sourceInstaller = func(modulePath string) error {
+		installedPkg = modulePath
+		return nil
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/releases/tag/v0.3.0", http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep, err := runWithOptions(srv.URL, filepath.Join(t.TempDir(), "fl"), Options{
+		FromSource:     true,
+		CurrentVersion: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("from-source failed: %v", err)
+	}
+	if rep.Mode != "from_source" || installedPkg != modulePrefix+"@v0.3.0" {
+		t.Errorf("unexpected from-source result: mode=%q pkg=%q", rep.Mode, installedPkg)
 	}
 }

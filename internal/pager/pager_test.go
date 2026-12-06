@@ -2,15 +2,26 @@ package pager
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/golang"
+	jsonlang "github.com/ramayac/filelens/internal/lang/json"
 	"github.com/ramayac/filelens/internal/lang/markdown"
 	"github.com/ramayac/filelens/internal/term"
 )
+
+type failingTransformLang struct {
+	lang.Plain
+}
+
+func (failingTransformLang) ToggleKey() rune                  { return 'p' }
+func (failingTransformLang) ToggleLabel() string              { return "fail" }
+func (failingTransformLang) Transform([]byte) ([]byte, error) { return nil, errors.New("boom") }
 
 func TestRenderRangePaneMode(t *testing.T) {
 	buf := buffer.FromBytes("test.go", []byte("package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"))
@@ -133,5 +144,198 @@ func TestSearchAndFilter(t *testing.T) {
 	p.rebuildFilter()
 	if p.viewLineCount() != 2 {
 		t.Errorf("expected 2 filtered lines, got %d", p.viewLineCount())
+	}
+	if p.realLineIndex(0) != 1 || p.realLineIndex(1) != 3 || p.realLineIndex(99) != 0 {
+		t.Errorf("unexpected realLineIndex with filter: %d %d %d", p.realLineIndex(0), p.realLineIndex(1), p.realLineIndex(99))
+	}
+}
+
+func TestRenderCatAndNumDigits(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 105; i++ {
+		sb.WriteString("line\n")
+	}
+	buf := buffer.FromBytes("many.go", []byte(sb.String()))
+	cfg := config.Default()
+	cfg.NoColor = true
+	var out bytes.Buffer
+	if err := RenderCat(&out, buf, golang.New(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "  1 │ line") || !strings.Contains(got, "105 │ line") {
+		t.Errorf("unexpected RenderCat output (len=%d)", len(got))
+	}
+	if numDigits(0) != 1 || numDigits(9) != 1 || numDigits(1000) != 4 {
+		t.Errorf("unexpected numDigits results: %d %d %d", numDigits(0), numDigits(9), numDigits(1000))
+	}
+}
+
+func TestHandleKeyScrollingPromptsAndActions(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 40; i++ {
+		if i == 10 || i == 25 {
+			sb.WriteString("MATCH target line\n")
+		} else {
+			sb.WriteString("regular line\n")
+		}
+	}
+	buf := buffer.FromBytes("notes.txt", []byte(sb.String()))
+	cfg := config.Default()
+	p := New(buf, golang.New(), cfg, Options{
+		CanBack:     true,
+		CanForward:  true,
+		MultiFile:   true,
+		AllowVisual: true,
+	})
+
+	// Basic vertical & horizontal movement
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'j'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyDown}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyUp}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'k'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyPgDn}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyPgUp}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: ' '}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'b'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRight}, 10)
+	if p.horizCol != 4 {
+		t.Errorf("expected horizCol=4 after Right, got %d", p.horizCol)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyLeft}, 10)
+	if p.horizCol != 0 {
+		t.Errorf("expected horizCol=0 after Left, got %d", p.horizCol)
+	}
+
+	// Bottom (G / End) and Top (g)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'G'}, 10)
+	if !p.follow || p.topLine != 30 {
+		t.Errorf("expected follow=true topLine=30 after G, got follow=%v top=%d", p.follow, p.topLine)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'g'}, 10)
+	if p.follow || p.topLine != 0 {
+		t.Errorf("expected follow=false topLine=0 after g, got follow=%v top=%d", p.follow, p.topLine)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyEnd}, 10)
+	if !p.follow {
+		t.Error("expected follow=true after End")
+	}
+
+	// Toggles: line numbers & wrap
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'l'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'w'}, 10)
+	if p.cfg.LineNumbers || !p.cfg.Wrap {
+		t.Errorf("expected LineNumbers=false Wrap=true, got %v %v", p.cfg.LineNumbers, p.cfg.Wrap)
+	}
+
+	// Search prompt: type "matchx", backspace, enter -> jumps to match, n/N navigate
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'g'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '/'}, 10)
+	for _, r := range "matchx" {
+		p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: r}, 10)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyBackspace}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyEnter}, 10)
+	if p.searchQuery != "match" || p.topLine != 10 {
+		t.Errorf("expected searchQuery=match topLine=10, got %q %d", p.searchQuery, p.topLine)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'n'}, 10)
+	if p.topLine != 25 {
+		t.Errorf("expected n to jump to 25, got %d", p.topLine)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'N'}, 10)
+	if p.topLine != 10 {
+		t.Errorf("expected N to jump back to 10, got %d", p.topLine)
+	}
+
+	// Filter prompt + cancel via Esc + apply via Enter
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'f'}, 10)
+	p.handleKey(term.KeyEvent{Kind: term.KeyEsc}, 10)
+	if p.mode != modeNormal {
+		t.Error("expected Esc to exit filter prompt")
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'f'}, 10)
+	for _, r := range "MATCH" {
+		p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: r}, 10)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyEnter}, 10)
+	if p.viewLineCount() != 2 {
+		t.Errorf("expected 2 filtered lines, got %d", p.viewLineCount())
+	}
+
+	// Navigation actions
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyCtrlO}, 10); !done || res.Action != ActionBack {
+		t.Errorf("CtrlO: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '['}, 10); !done || res.Action != ActionBack {
+		t.Errorf("[: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: ']'}, 10); !done || res.Action != ActionForward {
+		t.Errorf("]: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '}'}, 10); !done || res.Action != ActionNextFile {
+		t.Errorf("}: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '{'}, 10); !done || res.Action != ActionPrevFile {
+		t.Errorf("{: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'v'}, 10); !done || res.Action != ActionToggleVisual {
+		t.Errorf("v: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'q'}, 10); !done || res.Action != ActionQuit {
+		t.Errorf("q: got %+v %v", res, done)
+	}
+	if res, done := p.handleKey(term.KeyEvent{Kind: term.KeyCtrlC}, 10); !done || res.Action != ActionQuit {
+		t.Errorf("CtrlC: got %+v %v", res, done)
+	}
+
+	// Browse mode siblings & parent dir via Left/Right/u
+	cfgBrowse := config.Default()
+	cfgBrowse.Browse = true
+	pb := New(buf, golang.New(), cfgBrowse, Options{})
+	if res, done := pb.handleKey(term.KeyEvent{Kind: term.KeyLeft}, 10); !done || res.Action != ActionPrevSibling {
+		t.Errorf("Browse Left: got %+v %v", res, done)
+	}
+	if res, done := pb.handleKey(term.KeyEvent{Kind: term.KeyRight}, 10); !done || res.Action != ActionNextSibling {
+		t.Errorf("Browse Right: got %+v %v", res, done)
+	}
+	if res, done := pb.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'u'}, 10); !done || res.Action != ActionOpenParentDir {
+		t.Errorf("Browse u: got %+v %v", res, done)
+	}
+}
+
+func TestHandleKeyTransformAndMouseLinkClick(t *testing.T) {
+	// 1. JSON pretty-print toggle on & off via 'p'
+	jBuf := buffer.FromBytes("data.json", []byte(`{"b":2,"a":1}`))
+	jp := New(jBuf, jsonlang.New(), config.Default(), Options{})
+	jp.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'p'}, 10)
+	if !jp.transformed || jp.buf.LineCount() < 3 {
+		t.Fatalf("expected pretty-printed JSON with >=3 lines, transformed=%v lines=%d", jp.transformed, jp.buf.LineCount())
+	}
+	jp.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'p'}, 10)
+	if jp.transformed || jp.buf.LineCount() != 1 {
+		t.Fatalf("expected toggle back to original JSON, transformed=%v lines=%d", jp.transformed, jp.buf.LineCount())
+	}
+
+	// Transform error reports statusMsg without toggling transformed
+	badBuf := buffer.FromBytes("bad.json", []byte(`{invalid`))
+	bp := New(badBuf, failingTransformLang{}, config.Default(), Options{})
+	bp.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'p'}, 10)
+	if bp.transformed || !strings.Contains(bp.statusMsg, "transform error") {
+		t.Errorf("expected transform error status, got transformed=%v msg=%q", bp.transformed, bp.statusMsg)
+	}
+
+	// 2. Markdown ShiftTab and mouse click on link row
+	mBuf := buffer.FromBytes("doc.md", []byte("# Heading\nSee [One](one.md) and [Two](two.md)\n"))
+	mp := New(mBuf, markdown.New(), config.Default(), Options{})
+	var frame bytes.Buffer
+	_ = mp.RenderFrame(&frame, 80, 10)
+	mp.handleKey(term.KeyEvent{Kind: term.KeyShiftTab}, 9)
+	if mp.focusedLink != 1 {
+		t.Errorf("expected ShiftTab to wrap to last link (1), got %d", mp.focusedLink)
+	}
+	res, done := mp.handleKey(term.KeyEvent{Kind: term.KeyMouseClick, MouseY: 1}, 9)
+	if !done || res.Action != ActionFollowLink || res.Link.Target != "one.md" {
+		t.Errorf("expected mouse click on row 1 to follow one.md, got %+v done=%v", res, done)
 	}
 }
