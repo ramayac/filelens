@@ -322,6 +322,150 @@ func SliceCols(s string, startCol, maxCols int) (string, int) {
 	return vis, used
 }
 
+// WrapChunk represents one visual row produced by WordWrapRanges.
+type WrapChunk struct {
+	Text      string
+	StartByte int
+	EndByte   int
+}
+
+// WordWrapRanges splits s into visual rows of at most maxCols display columns,
+// breaking on whitespace boundaries when possible and falling back to grapheme-safe
+// character wrapping for tokens wider than maxCols. CSI SGR sequences consume 0 columns.
+func WordWrapRanges(s string, maxCols int) []WrapChunk {
+	if s == "" {
+		return []WrapChunk{{Text: "", StartByte: 0, EndByte: 0}}
+	}
+	if maxCols <= 0 {
+		return []WrapChunk{{Text: s, StartByte: 0, EndByte: len(s)}}
+	}
+
+	type token struct {
+		start int
+		end   int
+		width int
+		space bool
+	}
+
+	// Tokenize into graphemes and zero-width SGR escapes once.
+	var toks []token
+	i := 0
+	for i < len(s) {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
+				j++
+			}
+			if j < len(s) && s[j] == 'm' {
+				toks = append(toks, token{start: i, end: j + 1, width: 0})
+				i = j + 1
+				continue
+			}
+		}
+		segEnd := i + 1
+		for segEnd < len(s) && s[segEnd] != 0x1b {
+			segEnd++
+		}
+		gr := uniseg.NewGraphemes(s[i:segEnd])
+		for gr.Next() {
+			gStr := gr.Str()
+			p0, p1 := gr.Positions()
+			toks = append(toks, token{
+				start: i + p0,
+				end:   i + p1,
+				width: gr.Width(),
+				space: gStr == " " || gStr == "\t",
+			})
+		}
+		i = segEnd
+	}
+
+	var chunks []WrapChunk
+	rowStart := 0
+	for rowStart < len(toks) {
+		col := 0
+		hasNonSpace := false
+		lastBreakIdx := -1 // index of whitespace token suitable for word wrap
+		idx := rowStart
+		for idx < len(toks) {
+			tk := toks[idx]
+			if tk.width > 0 && col+tk.width > maxCols {
+				break
+			}
+			col += tk.width
+			if tk.space {
+				if hasNonSpace {
+					lastBreakIdx = idx
+				}
+			} else if tk.width > 0 {
+				hasNonSpace = true
+			}
+			idx++
+		}
+
+		// Entire remaining line fits in maxCols.
+		if idx >= len(toks) {
+			sb := toks[rowStart].start
+			eb := toks[len(toks)-1].end
+			chunks = append(chunks, WrapChunk{Text: s[sb:eb], StartByte: sb, EndByte: eb})
+			break
+		}
+
+		// Guarantee forward progress even if a single wide grapheme exceeds maxCols.
+		if idx == rowStart {
+			idx = rowStart + 1
+		}
+
+		// Prefer breaking at the last whitespace boundary on this row.
+		if lastBreakIdx >= rowStart {
+			// Trim trailing spaces before the break.
+			endIdx := lastBreakIdx
+			for endIdx > rowStart && toks[endIdx-1].space {
+				endIdx--
+			}
+			if endIdx > rowStart {
+				sb := toks[rowStart].start
+				eb := toks[endIdx-1].end
+				chunks = append(chunks, WrapChunk{Text: s[sb:eb], StartByte: sb, EndByte: eb})
+			} else {
+				sb := toks[rowStart].start
+				chunks = append(chunks, WrapChunk{Text: "", StartByte: sb, EndByte: sb})
+			}
+			// Skip the separating whitespace token(s) at the start of the next wrapped row.
+			nextStart := lastBreakIdx + 1
+			for nextStart < len(toks) && toks[nextStart].space {
+				nextStart++
+			}
+			rowStart = nextStart
+			continue
+		}
+
+		// If the overflowing token itself is whitespace, skip it so the next row starts cleanly.
+		if toks[idx].space && hasNonSpace {
+			sb := toks[rowStart].start
+			eb := toks[idx-1].end
+			chunks = append(chunks, WrapChunk{Text: s[sb:eb], StartByte: sb, EndByte: eb})
+			nextStart := idx + 1
+			for nextStart < len(toks) && toks[nextStart].space {
+				nextStart++
+			}
+			rowStart = nextStart
+			continue
+		}
+
+		// No whitespace break available on this row: fall back to character wrap.
+		sb := toks[rowStart].start
+		eb := toks[idx-1].end
+		chunks = append(chunks, WrapChunk{Text: s[sb:eb], StartByte: sb, EndByte: eb})
+		rowStart = idx
+	}
+
+	if len(chunks) == 0 {
+		return []WrapChunk{{Text: "", StartByte: 0, EndByte: 0}}
+	}
+	return chunks
+}
+
 // ExpandTabs replaces '\t' bytes with spaces aligned to tabSize columns.
 func ExpandTabs(line []byte, tabSize int) []byte {
 	if tabSize <= 0 {

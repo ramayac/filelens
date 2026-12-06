@@ -181,15 +181,16 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		}
 
 		if p.cfg.Wrap {
-			safeStr := string(safe)
-			colOff := 0
-			firstChunk := true
-			for row < bodyH {
+			chunks := term.WordWrapRanges(string(safe), textW)
+			for ci, ch := range chunks {
+				if row >= bodyH {
+					break
+				}
 				if p.cfg.LineNumbers {
 					if !p.cfg.NoColor {
 						dst.WriteString(p.theme.LineNum)
 					}
-					if firstChunk {
+					if ci == 0 {
 						fmt.Fprintf(dst, "%*d │ ", gutterW-3, realLine+1)
 					} else {
 						fmt.Fprintf(dst, "%*s │ ", gutterW-3, "")
@@ -198,13 +199,12 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 						dst.WriteString(term.Reset)
 					}
 				}
-				vis, used, sByte, eByte := term.SliceColsRange(safeStr, colOff, textW)
 				if p.cfg.RawANSI {
-					dst.WriteString(vis)
+					dst.WriteString(ch.Text)
 				} else {
-					p.kindBuf = writeHighlightedSlice(dst, safe, sByte, eByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
+					p.kindBuf = writeHighlightedSlice(dst, safe, ch.StartByte, ch.EndByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
 				}
-				if firstChunk && p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+				if ci == 0 && p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
 					fl := p.visibleLinks[p.focusedLink]
 					if fl.Line == realLine && !p.cfg.NoColor {
 						dst.WriteString(" \x1b[7m→ ")
@@ -215,11 +215,6 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 				dst.WriteString(term.ClearEOL)
 				dst.WriteString("\r\n")
 				row++
-				firstChunk = false
-				if eByte >= len(safeStr) || used == 0 {
-					break
-				}
-				colOff += used
 			}
 			continue
 		}
@@ -287,6 +282,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		}
 		if p.filterQuery != "" {
 			name += fmt.Sprintf(" [filter:%s (%d)]", p.filterQuery, len(p.filteredIdx))
+		}
+		if p.cfg.Wrap {
+			name += " [wrap]"
 		}
 		if p.follow {
 			name += " [FOLLOW]"

@@ -339,3 +339,23 @@ func TestHandleKeyTransformAndMouseLinkClick(t *testing.T) {
 		t.Errorf("expected mouse click on row 1 to follow one.md, got %+v done=%v", res, done)
 	}
 }
+
+func TestWordWrapBreaksAtWordBoundaries(t *testing.T) {
+	buf := buffer.FromBytes("a.txt", []byte("The quick brown fox jumps over the lazy dog\n"))
+	cfg := config.Default()
+	cfg.NoColor = true
+	cfg.LineNumbers = false
+	cfg.Wrap = true
+	p := New(buf, lang.Plain{}, cfg, Options{})
+	var frame bytes.Buffer
+	if err := p.RenderFrame(&frame, 16, 6); err != nil {
+		t.Fatal(err)
+	}
+	got := frame.String()
+	if !strings.Contains(got, "The quick brown\x1b[K\r\nfox jumps over\x1b[K\r\nthe lazy dog") {
+		t.Errorf("expected word-wrapped rows, got:\n%q", got)
+	}
+	if !strings.Contains(got, "[wrap]") {
+		t.Errorf("expected [wrap] indicator in status bar, got:\n%q", got)
+	}
+}

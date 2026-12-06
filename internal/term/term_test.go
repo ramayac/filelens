@@ -117,3 +117,41 @@ func TestScreenFrame(t *testing.T) {
 		t.Errorf("unexpected frame framing: %q", out.String())
 	}
 }
+
+func TestWordWrapRanges(t *testing.T) {
+	// 1. Breaks cleanly at word boundaries
+	chunks := WordWrapRanges("The quick brown fox jumps over the lazy dog", 16)
+	want := []string{"The quick brown", "fox jumps over", "the lazy dog"}
+	if len(chunks) != len(want) {
+		t.Fatalf("got %d chunks (%+v), want %d", len(chunks), chunks, len(want))
+	}
+	for i, w := range want {
+		if chunks[i].Text != w {
+			t.Errorf("chunk %d: got %q, want %q", i, chunks[i].Text, w)
+		}
+	}
+
+	// 2. Exact-width word boundary skips the overflowing space cleanly
+	exact := WordWrapRanges("hello world", 5)
+	if len(exact) != 2 || exact[0].Text != "hello" || exact[1].Text != "world" {
+		t.Errorf("exact boundary: got %+v", exact)
+	}
+
+	// 3. Single token wider than maxCols falls back to character wrap
+	long := WordWrapRanges("abcdefghij", 4)
+	if len(long) != 3 || long[0].Text != "abcd" || long[1].Text != "efgh" || long[2].Text != "ij" {
+		t.Errorf("long word fallback: got %+v", long)
+	}
+
+	// 4. Preserves leading indentation without emitting a blank first row
+	indent := WordWrapRanges("    alpha beta gamma", 12)
+	if len(indent) < 2 || indent[0].Text != "    alpha" {
+		t.Errorf("indented wrap: got %+v", indent)
+	}
+
+	// 5. Empty line produces one empty chunk
+	empty := WordWrapRanges("", 20)
+	if len(empty) != 1 || empty[0].Text != "" {
+		t.Errorf("empty wrap: got %+v", empty)
+	}
+}
