@@ -3,6 +3,8 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -55,5 +57,26 @@ func TestZipInspectAndReadEntry(t *testing.T) {
 	}
 	if !strings.Contains(cat.String(), "docs/hello.md") || !strings.Contains(cat.String(), "data.json") {
 		t.Errorf("unexpected cat listing:\n%s", cat.String())
+	}
+
+	// Open and Close from disk + sortMode.String
+	zipPath := filepath.Join(t.TempDir(), "disk.zip")
+	if err := os.WriteFile(zipPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diskListing, err := Open(zipPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(diskListing.Entries) != 2 {
+		t.Errorf("expected 2 disk entries, got %d", len(diskListing.Entries))
+	}
+	if err := diskListing.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	for _, sm := range []sortMode{sortPath, sortSize, sortPacked, sortDate} {
+		if sm.String() == "" {
+			t.Errorf("empty sortMode(%d).String()", sm)
+		}
 	}
 }

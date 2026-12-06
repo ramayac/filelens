@@ -98,3 +98,51 @@ func TestParseMP3(t *testing.T) {
 		t.Errorf("unexpected MP3 tags: %+v", info.Tags)
 	}
 }
+
+func TestParseCoverArtFLACAndID3APIC(t *testing.T) {
+	// 1. FLAC PICTURE metadata block (type 6)
+	var pic bytes.Buffer
+	_ = binary.Write(&pic, binary.BigEndian, uint32(3)) // Front cover
+	mime := "image/png"
+	_ = binary.Write(&pic, binary.BigEndian, uint32(len(mime)))
+	pic.WriteString(mime)
+	_ = binary.Write(&pic, binary.BigEndian, uint32(0)) // desc len
+	_ = binary.Write(&pic, binary.BigEndian, uint32(1)) // width
+	_ = binary.Write(&pic, binary.BigEndian, uint32(1)) // height
+	_ = binary.Write(&pic, binary.BigEndian, uint32(24))
+	_ = binary.Write(&pic, binary.BigEndian, uint32(0))
+	imgBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	_ = binary.Write(&pic, binary.BigEndian, uint32(len(imgBytes)))
+	pic.Write(imgBytes)
+
+	info := &Info{Tags: make(map[string]string)}
+	parseFLACPicture(pic.Bytes(), info)
+	if info.CoverMIME != "image/png" || !bytes.Equal(info.CoverData, imgBytes) {
+		t.Errorf("unexpected FLAC cover: mime=%q len=%d", info.CoverMIME, len(info.CoverData))
+	}
+
+	// 2. ID3v2 APIC frame (encoding 0, mime "image/jpeg\0", picType 3, desc "\0", data)
+	var apic bytes.Buffer
+	apic.WriteByte(0)
+	apic.WriteString("image/jpeg\x00")
+	apic.WriteByte(3)
+	apic.WriteByte(0)
+	jpgBytes := []byte{0xff, 0xd8, 0xff, 0xd9}
+	apic.Write(jpgBytes)
+
+	info2 := &Info{Tags: make(map[string]string)}
+	parseID3APIC(apic.Bytes(), info2)
+	if info2.CoverMIME != "image/jpeg" || !bytes.Equal(info2.CoverData, jpgBytes) {
+		t.Errorf("unexpected ID3 APIC cover: mime=%q len=%d", info2.CoverMIME, len(info2.CoverData))
+	}
+
+	// 3. trimNulls and setIfEmpty helpers
+	if got := trimNulls([]byte("abc\x00\x00 ")); got != "abc" {
+		t.Errorf("trimNulls got %q, want abc", got)
+	}
+	setIfEmpty(info2.Tags, "TITLE", "First")
+	setIfEmpty(info2.Tags, "TITLE", "Second")
+	if info2.Tags["TITLE"] != "First" {
+		t.Errorf("setIfEmpty overwrote existing tag: %q", info2.Tags["TITLE"])
+	}
+}

@@ -32,4 +32,9 @@ func TestWatchOperationStopsCleanly(t *testing.T) {
 	stopFast := WatchOperation(true, "fast-op", 200*time.Millisecond)
 	stopFast()
 	stopFast() // idempotent
+
+	// Fire watchdog briefly to exercise runtime/metrics + stack trace path
+	stopSlow := WatchOperation(true, "slow-op", 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	stopSlow()
 }

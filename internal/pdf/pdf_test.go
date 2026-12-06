@@ -135,3 +135,19 @@ func TestParseCorruptFlateStreamDoesNotHang(t *testing.T) {
 		t.Fatal("Parse hung on corrupt FlateDecode stream")
 	}
 }
+
+func TestEnrichFromPoppler(t *testing.T) {
+	pdfPath := filepath.Join(t.TempDir(), "enrich.pdf")
+	if err := os.WriteFile(pdfPath, buildMinimalPDF("Enrich Title", "Enrich Author", "Enriched Poppler Text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := &Document{
+		Name:     pdfPath,
+		Tags:     make(map[string]string),
+		ParseErr: "simulated pure-Go failure",
+	}
+	EnrichFromPoppler(pdfPath, doc)
+	if doc.NumPages < 1 {
+		t.Errorf("expected NumPages >= 1 after EnrichFromPoppler, got %d", doc.NumPages)
+	}
+}

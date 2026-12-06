@@ -227,6 +227,55 @@ func TestCheckpointCache(t *testing.T) {
 	}
 }
 
+func TestTransformersAndExtraLexers(t *testing.T) {
+	// Env lexer + ToggleKey/ToggleLabel
+	ev := env.New()
+	if ev.ToggleKey() != 'S' || ev.ToggleLabel() == "" {
+		t.Errorf("unexpected env toggle: %q %q", ev.ToggleKey(), ev.ToggleLabel())
+	}
+	spans, _ := ev.LexLine([]byte("# comment\n"), 0, nil)
+	if len(spans) == 0 || spans[0].Kind != lang.TkComment {
+		t.Errorf("expected env comment span, got %+v", spans)
+	}
+	spans, _ = ev.LexLine([]byte(`API_KEY="secret"`), 0, nil)
+	if len(spans) < 2 || spans[0].Kind != lang.TkKey {
+		t.Errorf("expected env key/val spans, got %+v", spans)
+	}
+
+	// CSV table row lexer + ToggleKey/ToggleLabel
+	c := csv.New()
+	if c.ToggleKey() != 't' || c.ToggleLabel() == "" {
+		t.Errorf("unexpected csv toggle: %q %q", c.ToggleKey(), c.ToggleLabel())
+	}
+	spans, _ = c.LexLine([]byte("┌──────┬─────┐"), 0, nil)
+	if len(spans) == 0 {
+		t.Error("expected spans for CSV border row")
+	}
+	spans, _ = c.LexLine([]byte("│ item │ qty │"), 0, nil)
+	if len(spans) < 2 {
+		t.Errorf("expected spans for CSV table row, got %+v", spans)
+	}
+
+	// NFO Transform (CP437 decode) + art-line detection + ToggleKey/ToggleLabel
+	nf := nfo.New()
+	if nf.ToggleKey() != 'c' || nf.ToggleLabel() == "" {
+		t.Errorf("unexpected nfo toggle: %q %q", nf.ToggleKey(), nf.ToggleLabel())
+	}
+	artOut, err := nf.Transform([]byte{0xdb, 0xdb, 0xdb, '\n'})
+	if err != nil || !strings.Contains(string(artOut), "███") {
+		t.Errorf("unexpected nfo transform: %q err=%v", artOut, err)
+	}
+	spans, _ = nf.LexLine([]byte("████████████"), 0, nil)
+	if len(spans) == 0 {
+		t.Error("expected nfo art-line span")
+	}
+
+	// JSON & Markdown ToggleLabel
+	if json.New().ToggleLabel() == "" || markdown.New().ToggleLabel() == "" {
+		t.Error("expected non-empty ToggleLabel for JSON and Markdown")
+	}
+}
+
 func BenchmarkGolangLexLine(b *testing.B) {
 	g := golang.New()
 	line := []byte(`func (p *Pager) Render(w io.Writer, line int) error { return fmt.Errorf("err %d", line) } // fast`)

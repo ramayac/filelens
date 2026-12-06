@@ -3,6 +3,8 @@ package archive
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -73,4 +75,21 @@ func TestISOInspectAndReadEntry(t *testing.T) {
 	if err != nil || string(got) != "hello from ISO 9660!\n" {
 		t.Errorf("ReadEntry(HELLO.TXT) = %q, %v", got, err)
 	}
+
+	// IsISOFile and OpenISO from disk
+	isoPath := filepath.Join(t.TempDir(), "disc.iso")
+	if err := os.WriteFile(isoPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsISOFile(isoPath) {
+		t.Fatal("expected IsISOFile=true")
+	}
+	diskISO, err := OpenISO(isoPath)
+	if err != nil {
+		t.Fatalf("OpenISO: %v", err)
+	}
+	if len(diskISO.Entries) != 1 || diskISO.VolumeID != "FILELENS_ISO" {
+		t.Errorf("unexpected disk ISO: %+v", diskISO)
+	}
+	_ = diskISO.Close()
 }

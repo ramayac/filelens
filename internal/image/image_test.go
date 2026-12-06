@@ -95,3 +95,24 @@ func TestDecodeSafeRejectsPixelBomb(t *testing.T) {
 		t.Fatalf("expected pixel-bomb rejection error, got: %v", err)
 	}
 }
+
+func TestDetectProtocolAndScaleModeString(t *testing.T) {
+	t.Setenv("KITTY_WINDOW_ID", "1")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERM_PROGRAM", "")
+	if DetectProtocol() != ProtocolKitty {
+		t.Error("expected ProtocolKitty when KITTY_WINDOW_ID is set")
+	}
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("TERM", "xterm-ghostty")
+	if DetectProtocol() != ProtocolKitty {
+		t.Error("expected ProtocolKitty for xterm-ghostty")
+	}
+	t.Setenv("TERM", "xterm-256color")
+	if DetectProtocol() != ProtocolHalfBlock {
+		t.Error("expected ProtocolHalfBlock for generic xterm")
+	}
+	if ModeFit.String() != "fit" || ModeWide.String() != "wide" || ModeOrig.String() != "orig" {
+		t.Errorf("unexpected scale mode strings: %q %q %q", ModeFit, ModeWide, ModeOrig)
+	}
+}

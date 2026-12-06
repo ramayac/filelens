@@ -18,6 +18,9 @@ func TestHistoryBackForward(t *testing.T) {
 	if !ok || prev.Path != "b.md" || prev.TopLine != 20 {
 		t.Fatalf("unexpected Back: %+v %v", prev, ok)
 	}
+	if !h.CanBack() || !h.CanForward() {
+		t.Errorf("expected CanBack=true and CanForward=true, got %v %v", h.CanBack(), h.CanForward())
+	}
 	next, ok := h.Forward(prev)
 	if !ok || next.Path != "c.md" || next.TopLine != 5 {
 		t.Fatalf("unexpected Forward: %+v %v", next, ok)
