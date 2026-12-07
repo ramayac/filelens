@@ -51,7 +51,13 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		// 0. Directory target -> read-only directory browser (auto-enables Browse Mode)
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
-			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg)
+			metaFn := func(p string) []string {
+				if mi, err := meta.Extract(p, nil, reg); err == nil {
+					return meta.FormatLines(mi)
+				}
+				return nil
+			}
+			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, metaFn)
 			if err != nil {
 				return err
 			}

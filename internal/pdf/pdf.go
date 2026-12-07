@@ -283,6 +283,8 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 	proto := imageview.DetectProtocol()
 	scaleMode := imageview.ModeFit
 	curPage := 1
+	showHelp := false
+	statusMsg := ""
 
 	if proto == imageview.ProtocolKitty && !cfg.NoColor {
 		defer func() {
@@ -311,7 +313,11 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		}
 		dst.WriteString(term.ClearScreen)
 
-		if proto == imageview.ProtocolKitty && !cfg.NoColor {
+		if showHelp {
+			for i := 0; i < bodyH; i++ {
+				dst.WriteString(term.ClearEOL + "\r\n")
+			}
+		} else if proto == imageview.ProtocolKitty && !cfg.NoColor {
 			if seq, err := imageview.EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
 				dst.WriteString(seq)
 			}
@@ -330,11 +336,14 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		hints := "n/p:page  z:size  v:text  q:quit"
+		hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
 		if cfg.Browse {
-			hints = "n/p:page  z:size  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+			hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
 		}
 		status := fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
+		if statusMsg != "" {
+			status = " " + statusMsg
+		}
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {
@@ -342,6 +351,18 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		}
 		if !cfg.NoColor {
 			dst.WriteString(term.Reset)
+		}
+		if showHelp {
+			term.RenderOverlay(dst, w, h, "Visual PDF Help", []string{
+				"n / p, j / k     Next / previous page",
+				"g / G            First / last page",
+				"z                Cycle scale mode (fit, wide, orig)",
+				"v                Switch back to text view",
+				"y                Copy file path (OSC 52)",
+				"← / →            Prev / next sibling (Browse Mode)",
+				"Home / u         Parent folder (Browse Mode)",
+				"q / Esc          Quit",
+			}, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -361,6 +382,17 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		case ev, ok := <-keyCh:
 			if !ok {
 				return nav.BrowseQuit, nil
+			}
+			statusMsg = ""
+			if showHelp {
+				if ev.Kind == term.KeyCtrlC {
+					return nav.BrowseQuit, nil
+				}
+				showHelp = false
+				if err := render(); err != nil {
+					return nav.BrowseQuit, err
+				}
+				continue
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
@@ -390,6 +422,11 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				switch ev.Rune {
 				case 'q':
 					return nav.BrowseQuit, nil
+				case '?':
+					showHelp = true
+				case 'y':
+					_ = term.CopyOSC52(tty.Out(), pdfPath)
+					statusMsg = "copied path: " + filepath.Base(pdfPath)
 				case 'v':
 					return nav.BrowseSwitchToText, nil
 				case 'z':

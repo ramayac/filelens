@@ -58,11 +58,14 @@ type Pager struct {
 	horizCol     int
 	follow       bool // tail -f mode when parked at bottom (G)
 	searchQuery  string
+	matchLines   []int // 0-based view line indices matching searchQuery
 	filterQuery  string
 	filteredIdx  []int // 0-based line indices into buf when filterQuery != ""
 	mode         inputMode
 	promptBuf    string
 	statusMsg    string
+	showHelp     bool
+	copyOut      io.Writer
 	transformed  bool
 	visibleLinks []lang.Link
 	focusedLink  int // index into visibleLinks, -1 when none
@@ -254,6 +257,9 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 
 	// Render status bar on last row.
 	p.renderStatusBar(dst, w, bodyH)
+	if p.showHelp {
+		term.RenderOverlay(dst, w, h, "Pager Help", pagerHelpLines(p), "Press ?, Esc, or q to close", p.cfg.NoColor)
+	}
 	return scr.EndFrame()
 }
 
@@ -283,6 +289,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		if p.filterQuery != "" {
 			name += fmt.Sprintf(" [filter:%s (%d)]", p.filterQuery, len(p.filteredIdx))
 		}
+		if badge := p.searchMatchBadge(); badge != "" {
+			name += " " + badge
+		}
 		if p.cfg.Wrap {
 			name += " [wrap]"
 		}
@@ -290,31 +299,59 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			name += " [FOLLOW]"
 		}
 		total := p.viewLineCount()
-		pct := 100
+		posLabel := "All"
 		if total > bodyH && total > 0 {
-			pct = ((p.topLine + bodyH) * 100) / total
-			if pct > 100 {
-				pct = 100
+			if p.topLine == 0 {
+				posLabel = "Top"
+			} else if p.topLine+bodyH >= total {
+				posLabel = "Bot"
+			} else {
+				pct := ((p.topLine + bodyH) * 100) / total
+				if pct > 100 {
+					pct = 100
+				}
+				posLabel = fmt.Sprintf("%d%%", pct)
 			}
 		}
-		right := fmt.Sprintf(" %s | %d/%d (%d%%) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, pct)
+		right := fmt.Sprintf(" %s | %d/%d (%s) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, posLabel)
 		if p.statusMsg != "" {
 			status = " " + p.statusMsg
 		} else {
-			hints := " q:quit /:search f:filter"
+			hints := " ?:help"
 			if p.allowVisual {
 				hints += " v:visual"
-			}
-			if p.cfg.Browse {
-				hints += " ◀/▶:sibling Home/u:dir"
 			}
 			if len(p.visibleLinks) > 0 {
 				hints += " Tab:links"
 			}
+			if p.cfg.Browse {
+				hints += " ◀/▶:sibling Home/u:dir"
+			}
 			if p.canBack {
 				hints += " ^O:back"
 			}
+			hints += " /:search f:filter q:quit"
 			status = " " + name + " │" + hints
+		}
+		if !p.cfg.NoColor {
+			modePill := fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s %s", p.lang.Name(), p.theme.StatusBar)
+			rightPlain := fmt.Sprintf(" %d/%d (%s) ", min(p.topLine+1, max(total, 1)), total, posLabel)
+			rightStyled := fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s \x1b[0m%s %d/%d ", posLabel, p.theme.StatusBar, min(p.topLine+1, max(total, 1)), total)
+			leftBudget := w - term.DisplayWidth(rightPlain) - term.DisplayWidth(p.lang.Name()) - 3
+			if leftBudget > 4 {
+				leftTrim, used := term.SliceCols(status, 0, leftBudget)
+				pad := leftBudget - used
+				if pad < 0 {
+					pad = 0
+				}
+				dst.WriteString(modePill)
+				dst.WriteString(leftTrim)
+				dst.WriteString(strings.Repeat(" ", pad))
+				dst.WriteString(rightStyled)
+				dst.WriteString(term.Reset)
+				dst.WriteString(term.ClearEOL)
+				return
+			}
 		}
 		leftW := w - term.DisplayWidth(right)
 		if leftW < 1 {
@@ -342,6 +379,7 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 
 // Run executes the interactive event loop until quit or navigation action.
 func (p *Pager) Run(tty *term.TTY) (Result, error) {
+	p.copyOut = tty.Out()
 	keyCh := tty.Keys()
 
 	// Optional fsnotify live reload watcher for regular files
@@ -405,6 +443,16 @@ func (p *Pager) Run(tty *term.TTY) (Result, error) {
 func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	p.statusMsg = ""
 
+	if p.showHelp {
+		switch ev.Kind {
+		case term.KeyCtrlC:
+			return Result{Action: ActionQuit, TopLine: p.topLine}, true
+		default:
+			p.showHelp = false
+			return Result{}, false
+		}
+	}
+
 	if p.mode == modeSearch || p.mode == modeFilter {
 		switch ev.Kind {
 		case term.KeyEsc, term.KeyCtrlC:
@@ -414,6 +462,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			if p.mode == modeSearch {
 				p.searchQuery = p.promptBuf
 				p.mode = modeNormal
+				p.rebuildMatches()
 				if p.searchQuery != "" && !p.jumpMatch(1) {
 					p.statusMsg = "pattern not found: " + p.searchQuery
 				}
@@ -421,6 +470,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 				p.filterQuery = p.promptBuf
 				p.mode = modeNormal
 				p.rebuildFilter()
+				p.rebuildMatches()
 				p.topLine = 0
 			}
 			p.promptBuf = ""
@@ -501,6 +551,17 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		switch ev.Rune {
 		case 'q':
 			return Result{Action: ActionQuit, TopLine: p.topLine}, true
+		case '?':
+			p.showHelp = true
+		case 'y':
+			target := p.origBuf.Path()
+			if target == "" {
+				target = p.origBuf.Name()
+			}
+			if p.copyOut != nil {
+				_ = term.CopyOSC52(p.copyOut, target)
+			}
+			p.statusMsg = "copied path: " + filepath.Base(target)
 		case 'j':
 			p.topLine++
 		case 'k':
@@ -637,6 +698,64 @@ func (p *Pager) rebuildFilter() {
 			p.filteredIdx = append(p.filteredIdx, i)
 		}
 	}
+}
+
+func (p *Pager) rebuildMatches() {
+	p.matchLines = p.matchLines[:0]
+	if p.searchQuery == "" {
+		return
+	}
+	total := p.viewLineCount()
+	if total > 200_000 {
+		total = 200_000
+	}
+	for i := 0; i < total; i++ {
+		if len(findMatches(p.buf.Line(p.realLineIndex(i)), p.searchQuery)) > 0 {
+			p.matchLines = append(p.matchLines, i)
+		}
+	}
+}
+
+func (p *Pager) searchMatchBadge() string {
+	if p.searchQuery == "" || len(p.matchLines) == 0 {
+		return ""
+	}
+	cur := 0
+	for i, ln := range p.matchLines {
+		if ln >= p.topLine {
+			cur = i + 1
+			break
+		}
+	}
+	if cur == 0 {
+		cur = len(p.matchLines)
+	}
+	return fmt.Sprintf("[%d/%d]", cur, len(p.matchLines))
+}
+
+func pagerHelpLines(p *Pager) []string {
+	lines := []string{
+		"j / k, ↑ / ↓     Scroll line down / up",
+		"Space / b        Page down / up",
+		"g / G            Top / bottom (live follow)",
+		"/  n / N         Smartcase search / next / prev",
+		"f                Filter visible lines",
+		"l / w            Toggle line numbers / word wrap",
+		"y                Copy file path (OSC 52)",
+		"Tab / Enter      Focus and follow link",
+		"Home / Ctrl-O    Back or open parent folder",
+	}
+	if tr, ok := p.lang.(lang.Transformer); ok {
+		lines = append(lines, fmt.Sprintf("%c                Toggle %s", tr.ToggleKey(), tr.ToggleLabel()))
+	}
+	if p.allowVisual {
+		lines = append(lines, "v                Visual page / cover view")
+	}
+	if p.cfg.Browse {
+		lines = append(lines, "← / →  Home / u  Prev/next sibling / parent dir")
+	}
+	lines = append(lines, "q                Quit")
+	return lines
 }
 
 func (p *Pager) jumpMatch(dir int) bool {

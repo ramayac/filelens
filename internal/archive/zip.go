@@ -197,6 +197,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 	filter := ""
 	filtering := false
 	statusMsg := ""
+	showHelp := false
 
 	entries := make([]Entry, len(l.Entries))
 	copy(entries, l.Entries)
@@ -282,9 +283,21 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 					dst.WriteString(term.ReverseOn)
 				}
 			}
-			line := fmt.Sprintf("%s%9s  %9s  %-16s  %s",
-				marker, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
-				e.Modified.Format("2006-01-02 15:04"), e.Name)
+			var line string
+			if cfg.NoColor || idx == selected {
+				line = fmt.Sprintf("%s%9s  %9s  %-16s  %s",
+					marker, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
+					e.Modified.Format("2006-01-02 15:04"), e.Name)
+			} else {
+				dim := "\x1b[38;5;244m"
+				nameDisp := term.HighlightSubstring(e.Name, filter, false)
+				if e.IsDir {
+					nameDisp = "\x1b[1;38;5;81m" + nameDisp + term.Reset
+				}
+				line = fmt.Sprintf("%s%s%9s  %9s  %-16s%s  %s",
+					marker, dim, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
+					e.Modified.Format("2006-01-02 15:04"), term.Reset, nameDisp)
+			}
 			cut, u := term.SliceCols(line, 0, w)
 			dst.WriteString(cut)
 			if idx == selected && u < w {
@@ -300,9 +313,9 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		footer := " Enter:inspect  /:filter  s:sort  q:quit (read-only)"
+		footer := " ?:help  Enter:inspect  y:copy  /:filter  s:sort  q:quit"
 		if cfg.Browse {
-			footer = " Enter:inspect  ←/→:sibling  Home/u:dir  /:filter  s:sort  q:quit"
+			footer = " ?:help  Enter:inspect  ←/→:sibling  Home/u:dir  y:copy  /:filter  s:sort  q:quit"
 		}
 		if filtering {
 			footer = "/" + filter + "_"
@@ -318,6 +331,18 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			dst.WriteString(term.Reset)
 		}
 		dst.WriteString(term.ClearEOL)
+		if showHelp {
+			term.RenderOverlay(dst, w, h, "Archive Inspector Help", []string{
+				"j / k, ↑ / ↓     Move cursor down / up",
+				"Enter            Inspect entry in memory",
+				"/                Filter entries by path",
+				"s                Cycle sort (path, size, packed, date)",
+				"y                Copy archive path (OSC 52)",
+				"← / →            Prev / next sibling (Browse Mode)",
+				"Home / u         Parent folder (Browse Mode)",
+				"q / Esc          Quit",
+			}, "Press ?, Esc, or q to close", cfg.NoColor)
+		}
 		return scr.EndFrame()
 	}
 
@@ -342,6 +367,17 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			ev = k
 		}
 		statusMsg = ""
+
+		if showHelp {
+			if ev.Kind == term.KeyCtrlC {
+				return nav.BrowseQuit, nil
+			}
+			showHelp = false
+			if err := render(); err != nil {
+				return nav.BrowseQuit, err
+			}
+			continue
+		}
 
 		if filtering {
 			switch ev.Kind {
@@ -408,6 +444,11 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			switch ev.Rune {
 			case 'q':
 				return nav.BrowseQuit, nil
+			case '?':
+				showHelp = true
+			case 'y':
+				_ = term.CopyOSC52(tty.Out(), l.Name)
+				statusMsg = "copied path: " + filepath.Base(l.Name)
 			case 'u':
 				if cfg.Browse {
 					return nav.BrowseParentDir, nil

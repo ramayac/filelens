@@ -177,7 +177,8 @@ type DirResult struct {
 
 // RunDir runs a strictly read-only interactive directory browser starting in dir.
 // When selectName is not empty, the cursor starts on the entry with that name.
-func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult, error) {
+// metaFn is an optional callback used by the 'i' quick metadata spot popup.
+func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn func(path string) []string) (DirResult, error) {
 	curDir, err := filepath.Abs(dir)
 	if err != nil {
 		return DirResult{}, err
@@ -190,6 +191,9 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 	selected := 0
 	top := 0
 	statusMsg := ""
+	showHelp := false
+	var spotTitle string
+	var spotLines []string
 
 	var allEntries []Entry
 	var truncated bool
@@ -260,7 +264,10 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 		if truncated {
 			truncTag = " [truncated]"
 		}
-		hdr := fmt.Sprintf(" DIR: %s (%d items)%s [sort:%s]", curDir, len(view), truncTag, sortBy)
+		suffix := fmt.Sprintf(" (%d items)%s [sort:%s]", len(view), truncTag, sortBy)
+		pathBudget := max(w-len(suffix)-7, 10)
+		displayDir := term.ShortPath(curDir, pathBudget)
+		hdr := fmt.Sprintf(" DIR: %s%s", displayDir, suffix)
 		hdrCut, used := term.SliceCols(hdr, 0, w)
 		dst.WriteString(hdrCut)
 		if used < w {
@@ -292,8 +299,20 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 				name += "/"
 				sizeStr = "<DIR>"
 			}
-			line := fmt.Sprintf("%s%-10s  %8s  %-16s  %s",
-				marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), name)
+			var line string
+			if cfg.NoColor || idx == selected {
+				line = fmt.Sprintf("%s%-10s  %8s  %-16s  %s",
+					marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), name)
+			} else {
+				permCol := term.ColorPerm(e.Mode.String(), false)
+				dim := "\x1b[38;5;244m"
+				nameDisp := term.HighlightSubstring(name, filter, false)
+				if nc := entryNameColor(e); nc != "" {
+					nameDisp = nc + nameDisp + term.Reset
+				}
+				line = fmt.Sprintf("%s%s  %s%8s  %-16s%s  %s",
+					marker, permCol, dim, sizeStr, e.ModTime.Format("2006-01-02 15:04"), term.Reset, nameDisp)
+			}
 			cut, u := term.SliceCols(line, 0, w)
 			dst.WriteString(cut)
 			if idx == selected && u < w {
@@ -309,7 +328,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		footer := " Enter/→:open  Home/u/←:parent  /:filter  s:sort  .:hidden  q:quit (read-only)"
+		footer := " ?:help  Enter/→:open  Home/u/←:parent  i:info  y:copy  /:filter  s:sort  .:hidden  q:quit"
 		if filtering {
 			footer = "/" + filter + "_"
 		} else if statusMsg != "" {
@@ -324,6 +343,23 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 			dst.WriteString(term.Reset)
 		}
 		dst.WriteString(term.ClearEOL)
+
+		if showHelp {
+			term.RenderOverlay(dst, w, h, "Directory Browser Help", []string{
+				"j / k, ↑ / ↓     Move cursor down / up",
+				"Enter / →        Open file or enter folder",
+				"Home / u / ←     Go to parent folder",
+				"i                Quick metadata popup (spot)",
+				"y                Copy selected path (OSC 52)",
+				"/                Filter entries by name",
+				"s                Cycle sort (name, size, date)",
+				".                Toggle hidden dotfiles",
+				"g / G            Jump to top / bottom",
+				"q / Esc          Quit",
+			}, "Press ?, Esc, or q to close", cfg.NoColor)
+		} else if len(spotLines) > 0 {
+			term.RenderOverlay(dst, w, h, "Info: "+spotTitle, spotLines, "Press i, Esc, or q to close", cfg.NoColor)
+		}
 		return scr.EndFrame()
 	}
 
@@ -348,6 +384,19 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 			ev = k
 		}
 		statusMsg = ""
+
+		if showHelp || len(spotLines) > 0 {
+			if ev.Kind == term.KeyCtrlC {
+				return DirResult{Action: DirQuit}, nil
+			}
+			showHelp = false
+			spotLines = nil
+			spotTitle = ""
+			if err := render(); err != nil {
+				return DirResult{}, err
+			}
+			continue
+		}
 
 		if filtering {
 			switch ev.Kind {
@@ -425,6 +474,34 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 			switch ev.Rune {
 			case 'q':
 				return DirResult{Action: DirQuit}, nil
+			case '?':
+				showHelp = true
+			case 'y':
+				if selected >= 0 && selected < len(view) {
+					e := view[selected]
+					_ = term.CopyOSC52(tty.Out(), e.Path)
+					statusMsg = "copied path: " + e.Name
+				}
+			case 'i':
+				if selected >= 0 && selected < len(view) {
+					e := view[selected]
+					if e.IsDir {
+						spotTitle = e.Name + "/"
+						spotLines = []string{
+							"Type:     Directory",
+							"Path:     " + term.ShortPath(e.Path, 56),
+							"Mode:     " + e.Mode.String(),
+							"Modified: " + e.ModTime.Format("2006-01-02 15:04:05"),
+						}
+					} else if metaFn != nil {
+						if lines := metaFn(e.Path); len(lines) > 0 {
+							spotTitle = e.Name
+							spotLines = lines
+						} else {
+							statusMsg = "metadata unavailable for " + e.Name
+						}
+					}
+				}
 			case 'j':
 				if selected < len(view)-1 {
 					selected++
@@ -455,4 +532,22 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config) (DirResult
 			return DirResult{}, err
 		}
 	}
+}
+
+func entryNameColor(e Entry) string {
+	if e.IsDir {
+		return "\x1b[1;38;5;81m"
+	}
+	if e.Mode&os.ModeSymlink != 0 {
+		return "\x1b[3;38;5;81m"
+	}
+	switch strings.ToLower(filepath.Ext(e.Name)) {
+	case ".zip", ".iso", ".gz", ".tar", ".tgz", ".jar", ".whl", ".apk":
+		return "\x1b[38;5;221m"
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".epub":
+		return "\x1b[38;5;177m"
+	case ".mp3", ".flac", ".m3u", ".m3u8":
+		return "\x1b[38;5;114m"
+	}
+	return ""
 }

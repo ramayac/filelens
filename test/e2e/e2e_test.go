@@ -536,3 +536,40 @@ func TestE2EEPUBReaderCatAndMetadata(t *testing.T) {
 		t.Fatalf("EPUB -m --json failed: %v\n%s", err, metaOut)
 	}
 }
+
+func TestE2EHelpOverlaySpotPopupAndYank(t *testing.T) {
+	dir := t.TempDir()
+	goPath := filepath.Join(dir, "sample.go")
+	if err := os.WriteFile(goPath, []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := startPTY(t, "--no-color", dir)
+	s.waitFor("sample.go", 2*time.Second)
+
+	// 1. '?' opens Directory Browser Help overlay, '?' closes it
+	s.send("?")
+	s.waitFor("Directory Browser Help", 2*time.Second)
+	s.send("?")
+	time.Sleep(50 * time.Millisecond)
+
+	// 2. 'i' opens quick metadata spot popup for sample.go, 'i' closes it
+	s.send("i")
+	s.waitFor("Info: sample.go", 2*time.Second)
+	s.send("i")
+	time.Sleep(50 * time.Millisecond)
+
+	// 3. 'y' copies path and shows confirmation
+	s.send("y")
+	s.waitFor("copied path: sample.go", 2*time.Second)
+
+	// 4. Open sample.go, open Pager Help with '?', close with Esc, then quit
+	s.send("\r")
+	s.waitFor("package main", 2*time.Second)
+	s.send("?")
+	s.waitFor("Pager Help", 2*time.Second)
+	s.send("\x1b")
+	time.Sleep(50 * time.Millisecond)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+}

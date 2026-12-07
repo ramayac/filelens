@@ -1,0 +1,216 @@
+package term
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
+
+const maxOSC52Bytes = 100 * 1024 // 100 KiB terminal clipboard safety cap
+
+// CopyOSC52 writes an OSC 52 clipboard sequence to w (works in Ghostty, Kitty,
+// WezTerm, Konsole, iTerm2, and over SSH without external tools).
+func CopyOSC52(w io.Writer, text string) error {
+	if w == nil || text == "" {
+		return nil
+	}
+	if len(text) > maxOSC52Bytes {
+		text = text[:maxOSC52Bytes]
+	}
+	b64 := base64.StdEncoding.EncodeToString([]byte(text))
+	_, err := fmt.Fprintf(w, "\x1b]52;c;%s\x07", b64)
+	return err
+}
+
+// ShortPath replaces the user's home directory prefix with "~" and left-truncates
+// with "…" when wider than maxCols so the trailing path segment stays visible.
+func ShortPath(p string, maxCols int) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p == home {
+			p = "~"
+		} else if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+			p = "~" + p[len(home):]
+		}
+	}
+	if maxCols <= 0 || uniseg.StringWidth(p) <= maxCols {
+		return p
+	}
+	if maxCols <= 2 {
+		vis, _ := SliceCols(p, 0, maxCols)
+		return vis
+	}
+	// Keep the rightmost (maxCols - 1) columns prefixed by "…".
+	var clusters []string
+	var widths []int
+	gr := uniseg.NewGraphemes(p)
+	for gr.Next() {
+		clusters = append(clusters, gr.Str())
+		widths = append(widths, gr.Width())
+	}
+	budget := maxCols - 1
+	used := 0
+	start := len(clusters)
+	for i := len(clusters) - 1; i >= 0; i-- {
+		if used+widths[i] > budget {
+			break
+		}
+		used += widths[i]
+		start = i
+	}
+	return "…" + strings.Join(clusters[start:], "")
+}
+
+// ColorPerm colorizes a Unix permission string (e.g. "drwxr-xr-x") using Yazi-style accents.
+func ColorPerm(perm string, noColor bool) string {
+	if noColor || perm == "" {
+		return perm
+	}
+	var b strings.Builder
+	b.Grow(len(perm) * 12)
+	for i := 0; i < len(perm); i++ {
+		c := perm[i]
+		switch c {
+		case 'd':
+			b.WriteString("\x1b[38;5;114md")
+		case 'l', 'L':
+			b.WriteString("\x1b[38;5;81m")
+			b.WriteByte(c)
+		case 'r':
+			b.WriteString("\x1b[38;5;221mr")
+		case 'w':
+			b.WriteString("\x1b[38;5;203mw")
+		case 'x', 's', 'S', 't', 'T':
+			b.WriteString("\x1b[38;5;81m")
+			b.WriteByte(c)
+		case '-':
+			b.WriteString("\x1b[38;5;242m-")
+		default:
+			b.WriteString("\x1b[38;5;245m")
+			b.WriteByte(c)
+		}
+	}
+	b.WriteString(Reset)
+	return b.String()
+}
+
+// HighlightSubstring highlights case-insensitive occurrences of query in text.
+func HighlightSubstring(text, query string, noColor bool) string {
+	if noColor || query == "" || text == "" {
+		return text
+	}
+	lowText := strings.ToLower(text)
+	lowQuery := strings.ToLower(query)
+	if !strings.Contains(lowText, lowQuery) {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text) + 16)
+	pos := 0
+	for pos < len(text) {
+		idx := strings.Index(lowText[pos:], lowQuery)
+		if idx < 0 {
+			b.WriteString(text[pos:])
+			break
+		}
+		b.WriteString(text[pos : pos+idx])
+		end := pos + idx + len(query)
+		if end > len(text) {
+			end = len(text)
+		}
+		b.WriteString("\x1b[1;4;38;5;221m")
+		b.WriteString(text[pos+idx : end])
+		b.WriteString("\x1b[0m")
+		pos = end
+	}
+	return b.String()
+}
+
+// RenderOverlay draws a centered rounded-border modal box on top of the current frame.
+func RenderOverlay(dst *bytes.Buffer, w, h int, title string, lines []string, footer string, noColor bool) {
+	if w < 12 || h < 5 {
+		return
+	}
+	maxInnerW := min(w-6, 76)
+	innerW := uniseg.StringWidth(title) + 4
+	if fw := uniseg.StringWidth(footer); fw > innerW {
+		innerW = fw
+	}
+	for _, l := range lines {
+		if lw := uniseg.StringWidth(l); lw > innerW {
+			innerW = lw
+		}
+	}
+	if innerW > maxInnerW {
+		innerW = maxInnerW
+	}
+	if innerW < 20 {
+		innerW = min(20, maxInnerW)
+	}
+
+	maxBodyRows := max(h-5, 1)
+	visibleLines := lines
+	if len(visibleLines) > maxBodyRows {
+		visibleLines = visibleLines[:maxBodyRows]
+	}
+
+	boxW := innerW + 4 // "│ " + innerW + " │"
+	boxH := len(visibleLines) + 3
+	if footer != "" {
+		boxH++
+	}
+	startRow := max((h-boxH)/2+1, 1)
+	startCol := max((w-boxW)/2+1, 1)
+
+	borderColor := ""
+	titleColor := ""
+	bodyBg := ""
+	footerColor := ""
+	reset := ""
+	if !noColor {
+		borderColor = "\x1b[38;5;110;48;5;235m"
+		titleColor = "\x1b[1;38;5;255;48;5;235m"
+		bodyBg = "\x1b[38;5;252;48;5;235m"
+		footerColor = "\x1b[38;5;245;48;5;235m"
+		reset = Reset
+	}
+
+	// Top border: ╭─ Title ───────╮
+	titleCut, titleW := SliceCols(title, 0, max(innerW-2, 1))
+	dashRight := max(boxW-2-titleW-3, 0)
+	fmt.Fprintf(dst, "\x1b[%d;%dH%s╭─ %s%s%s %s╮%s",
+		startRow, startCol, borderColor, titleColor, titleCut, borderColor,
+		strings.Repeat("─", dashRight), reset)
+
+	// Body rows
+	for i, l := range visibleLines {
+		cut, used := SliceCols(l, 0, innerW)
+		pad := ""
+		if used < innerW {
+			pad = strings.Repeat(" ", innerW-used)
+		}
+		fmt.Fprintf(dst, "\x1b[%d;%dH%s│ %s%s%s%s │%s",
+			startRow+1+i, startCol, borderColor, bodyBg, cut, pad, borderColor, reset)
+	}
+
+	// Optional footer row
+	row := startRow + 1 + len(visibleLines)
+	if footer != "" {
+		fCut, fUsed := SliceCols(footer, 0, innerW)
+		fPad := ""
+		if fUsed < innerW {
+			fPad = strings.Repeat(" ", innerW-fUsed)
+		}
+		fmt.Fprintf(dst, "\x1b[%d;%dH%s│ %s%s%s%s │%s",
+			row, startCol, borderColor, footerColor, fCut, fPad, borderColor, reset)
+		row++
+	}
+
+	// Bottom border: ╰─────────────╯
+	fmt.Fprintf(dst, "\x1b[%d;%dH%s╰%s╯%s",
+		row, startCol, borderColor, strings.Repeat("─", max(boxW-2, 0)), reset)
+}

@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Document Yazi-inspired UI/UX polish (help overlay, OSC 52 copy, spot popup, colors)
+
+- Added shared `internal/term/overlay.go` (`RenderOverlay`, `CopyOSC52`, `ShortPath`, `ColorPerm`, `HighlightSubstring`).
+- Added `?` help overlay and `y` OSC 52 copy across all interactive views, `i` metadata spot popup and colorized rows in `fsnav`, and segmented status bar + `[i/N]` search counter in `pager`.
+- Updated `README.md`, `docs/filelens.1`, and `wiki/architectures/inspectors-and-navigation.md`.
+
 ## [2026-12-07] ingest | Sync wiki and AGENTS.md with v0.3.1 refactor and PDF loop incident
 
 - Updated `wiki/prologue/repo-map.md` and `AGENTS.md` for `cmd/filelens/interactive.go` and unified `nav.BrowseAction`.

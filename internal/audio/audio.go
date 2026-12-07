@@ -368,6 +368,8 @@ func setIfEmpty(m map[string]string, k, v string) {
 // Run displays an interactive audio card with embedded cover art (if present), tags, and stream specs.
 func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
+	showHelp := false
+	statusMsg := ""
 
 	var coverImg image.Image
 	if len(info.CoverData) > 0 {
@@ -440,7 +442,13 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 		if !cfg.NoColor {
 			dst.WriteString(theme.StatusBar)
 		}
-		status := fmt.Sprintf(" AUDIO: %s (%s) │ q:quit", filepath.Base(info.Name), info.Format)
+		status := fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  y:copy  q:quit", filepath.Base(info.Name), info.Format)
+		if cfg.Browse {
+			status = fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  ◀/▶:sibling  Home/u:dir  y:copy  q:quit", filepath.Base(info.Name), info.Format)
+		}
+		if statusMsg != "" {
+			status = " " + statusMsg
+		}
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {
@@ -448,6 +456,14 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 		}
 		if !cfg.NoColor {
 			dst.WriteString(term.Reset)
+		}
+		if showHelp {
+			term.RenderOverlay(dst, w, h, "Audio Card Help", []string{
+				"y                Copy file path (OSC 52)",
+				"← / →            Prev / next sibling (Browse Mode)",
+				"Home / u         Parent folder (Browse Mode)",
+				"q / Esc          Quit",
+			}, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -466,6 +482,17 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 		case ev, ok := <-keyCh:
 			if !ok {
 				return nav.BrowseQuit, nil
+			}
+			statusMsg = ""
+			if showHelp {
+				if ev.Kind == term.KeyCtrlC {
+					return nav.BrowseQuit, nil
+				}
+				showHelp = false
+				if err := render(); err != nil {
+					return nav.BrowseQuit, err
+				}
+				continue
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
@@ -486,11 +513,20 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 					return nav.BrowseQuit, nil
 				}
 			case term.KeyRune:
-				if ev.Rune == 'q' {
+				switch ev.Rune {
+				case 'q':
 					return nav.BrowseQuit, nil
-				}
-				if ev.Rune == 'u' && cfg.Browse {
-					return nav.BrowseParentDir, nil
+				case '?':
+					showHelp = true
+					_ = render()
+				case 'y':
+					_ = term.CopyOSC52(tty.Out(), info.Name)
+					statusMsg = "copied path: " + filepath.Base(info.Name)
+					_ = render()
+				case 'u':
+					if cfg.Browse {
+						return nav.BrowseParentDir, nil
+					}
 				}
 			}
 		}

@@ -211,6 +211,8 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
 	showMeta := false
+	showHelp := false
+	statusMsg := ""
 	scaleMode := ModeFit
 	zoom := 1.0
 
@@ -231,7 +233,11 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		}
 		dst.WriteString(term.ClearScreen)
 
-		if showMeta {
+		if showHelp {
+			for i := 0; i < bodyH; i++ {
+				dst.WriteString(term.ClearEOL + "\r\n")
+			}
+		} else if showMeta {
 			for i := 0; i < bodyH && i < len(metaLines); i++ {
 				cut, _ := term.SliceCols(metaLines[i], 0, w)
 				dst.WriteString(cut)
@@ -268,12 +274,15 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			dst.WriteString(theme.StatusBar)
 		}
 		b := img.Bounds()
-		hints := "z:size  m:meta  +/-:zoom  q:quit"
+		hints := "?:help  z:size  m:meta  y:copy  +/-:zoom  q:quit"
 		if cfg.Browse {
-			hints = "◀/▶:sibling  Home/u:dir  z:size  m:meta  q:quit"
+			hints = "?:help  ◀/▶:sibling  Home/u:dir  z:size  m:meta  y:copy  q:quit"
 		}
 		status := fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
 			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
+		if statusMsg != "" {
+			status = " " + statusMsg
+		}
 		cut, used := term.SliceCols(status, 0, w)
 		dst.WriteString(cut)
 		if used < w {
@@ -281,6 +290,17 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		}
 		if !cfg.NoColor {
 			dst.WriteString(term.Reset)
+		}
+		if showHelp {
+			term.RenderOverlay(dst, w, h, "Image Viewer Help", []string{
+				"z                Cycle scale mode (fit, wide, orig)",
+				"+ / -            Zoom in / out (half-block mode)",
+				"m / i            Toggle EXIF and image metadata",
+				"y                Copy file path (OSC 52)",
+				"← / →            Prev / next sibling (Browse Mode)",
+				"Home / u         Parent folder (Browse Mode)",
+				"q / Esc          Quit",
+			}, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -299,6 +319,17 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		case ev, ok := <-keyCh:
 			if !ok {
 				return nav.BrowseQuit, nil
+			}
+			statusMsg = ""
+			if showHelp {
+				if ev.Kind == term.KeyCtrlC {
+					return nav.BrowseQuit, nil
+				}
+				showHelp = false
+				if err := render(); err != nil {
+					return nav.BrowseQuit, err
+				}
+				continue
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
@@ -322,6 +353,11 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				switch ev.Rune {
 				case 'q':
 					return nav.BrowseQuit, nil
+				case '?':
+					showHelp = true
+				case 'y':
+					_ = term.CopyOSC52(tty.Out(), name)
+					statusMsg = "copied path: " + filepath.Base(name)
 				case 'u':
 					if cfg.Browse {
 						return nav.BrowseParentDir, nil

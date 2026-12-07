@@ -359,3 +359,47 @@ func TestWordWrapBreaksAtWordBoundaries(t *testing.T) {
 		t.Errorf("expected [wrap] indicator in status bar, got:\n%q", got)
 	}
 }
+
+func TestHelpOverlayYankAndSearchCounter(t *testing.T) {
+	buf := buffer.FromBytes("/tmp/demo.go", []byte("alpha\nmatch one\nbeta\nmatch two\n"))
+	cfg := config.Default()
+	cfg.NoColor = true
+	p := New(buf, golang.New(), cfg, Options{})
+	var clip bytes.Buffer
+	p.copyOut = &clip
+
+	// 1. Search shows [1/2] then [2/2] match counter
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '/'}, 2)
+	for _, r := range "match" {
+		p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: r}, 2)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyEnter}, 2)
+	var f1 bytes.Buffer
+	_ = p.RenderFrame(&f1, 80, 3)
+	if !strings.Contains(f1.String(), "[1/2]") {
+		t.Errorf("expected [1/2] search counter, got:\n%q", f1.String())
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'n'}, 2)
+	var f2 bytes.Buffer
+	_ = p.RenderFrame(&f2, 80, 3)
+	if !strings.Contains(f2.String(), "[2/2]") {
+		t.Errorf("expected [2/2] search counter, got:\n%q", f2.String())
+	}
+
+	// 2. '?' opens help overlay and 'q' dismisses it instead of quitting
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: '?'}, 10)
+	var fh bytes.Buffer
+	_ = p.RenderFrame(&fh, 80, 20)
+	if !strings.Contains(fh.String(), "Pager Help") {
+		t.Errorf("expected Pager Help overlay, got:\n%q", fh.String())
+	}
+	if _, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'q'}, 10); done || p.showHelp {
+		t.Errorf("expected q to close help overlay without quitting: done=%v showHelp=%v", done, p.showHelp)
+	}
+
+	// 3. 'y' writes OSC 52 sequence and sets statusMsg
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'y'}, 10)
+	if !strings.HasPrefix(clip.String(), "\x1b]52;c;") || !strings.Contains(p.statusMsg, "copied path: demo.go") {
+		t.Errorf("expected OSC52 copy and statusMsg, got clip=%q msg=%q", clip.String(), p.statusMsg)
+	}
+}
