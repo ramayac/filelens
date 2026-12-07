@@ -212,7 +212,14 @@ func (c *Cache) StateAt(targetLine int, getLine func(int) []byte) State {
 		}
 		startLine -= CheckpointInterval
 	}
+	// Bound cold jumps on huge files (e.g. pressing G on a 10 GB log with 130M lines)
+	// so rendering stays instant instead of lexing millions of intermediate lines.
+	const maxColdLexLines = 50_000
 	st := c.states[startLine]
+	if targetLine-startLine > maxColdLexLines {
+		startLine = max(targetLine-CheckpointInterval, 0)
+		st = 0
+	}
 	var scratch []Span
 	for i := startLine; i < targetLine; i++ {
 		scratch, st = c.lang.LexLine(getLine(i), st, scratch[:0])

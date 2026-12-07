@@ -20,15 +20,38 @@ const MaxEntries = 100_000
 
 // Entry represents one file or subdirectory in a read-only directory listing.
 type Entry struct {
-	Name    string
-	Path    string
-	IsDir   bool
-	Size    int64
-	ModTime time.Time
-	Mode    os.FileMode
+	Name       string
+	lowerName  string
+	Path       string
+	IsDir      bool
+	Size       int64
+	ModTime    time.Time
+	Mode       os.FileMode
+	statLoaded bool
+	dirEntry   os.DirEntry
 }
 
+func (e *Entry) ensureStat() {
+	if e.statLoaded {
+		return
+	}
+	e.statLoaded = true
+	if e.dirEntry != nil {
+		if fi, err := e.dirEntry.Info(); err == nil {
+			e.IsDir = fi.IsDir()
+			e.Size = fi.Size()
+			e.ModTime = fi.ModTime()
+			e.Mode = fi.Mode()
+		}
+		e.dirEntry = nil
+	}
+}
+
+const lazyStatThreshold = 1000
+
 // ListDir reads dir (strictly read-only), returning sorted entries (dirs first) and whether truncated.
+// For directories larger than lazyStatThreshold entries, per-file stat is deferred until rendered
+// or sorted by size/date so 20k-50k file directories open instantly.
 func ListDir(dir string, showHidden bool) ([]Entry, bool, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
@@ -45,6 +68,7 @@ func ListDir(dir string, showHidden bool) ([]Entry, bool, error) {
 		limit = MaxEntries
 		truncated = true
 	}
+	lazy := limit > lazyStatThreshold
 
 	out := make([]Entry, 0, limit)
 	for i := 0; i < limit; i++ {
@@ -54,18 +78,27 @@ func ListDir(dir string, showHidden bool) ([]Entry, bool, error) {
 			continue
 		}
 		full := filepath.Join(absDir, name)
-		fi, err := de.Info()
-		if err != nil {
-			continue
+		e := Entry{
+			Name:      name,
+			lowerName: strings.ToLower(name),
+			Path:      full,
+			IsDir:     de.IsDir(),
+			Mode:      de.Type(),
+			dirEntry:  de,
 		}
-		out = append(out, Entry{
-			Name:    name,
-			Path:    full,
-			IsDir:   fi.IsDir(),
-			Size:    fi.Size(),
-			ModTime: fi.ModTime(),
-			Mode:    fi.Mode(),
-		})
+		if !lazy {
+			fi, err := de.Info()
+			if err != nil {
+				continue
+			}
+			e.IsDir = fi.IsDir()
+			e.Size = fi.Size()
+			e.ModTime = fi.ModTime()
+			e.Mode = fi.Mode()
+			e.statLoaded = true
+			e.dirEntry = nil
+		}
+		out = append(out, e)
 	}
 	sortEntries(out, sortName)
 	return out, truncated, nil
@@ -73,6 +106,7 @@ func ListDir(dir string, showHidden bool) ([]Entry, bool, error) {
 
 // Siblings returns all safe, readable regular-file siblings in filePath's directory
 // and the index of filePath within that slice (or -1 if not found).
+// Uses os.DirEntry.Type() to avoid stat storms on 20k-50k file directories.
 func Siblings(filePath string, showHidden bool) ([]string, int) {
 	absPath, err := filepath.Abs(filePath)
 	if err != nil {
@@ -83,25 +117,51 @@ func Siblings(filePath string, showHidden bool) ([]string, int) {
 	if strings.HasPrefix(base, ".") {
 		showHidden = true
 	}
-	entries, _, err := ListDir(dir, showHidden)
+	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, -1
 	}
-	var files []string
-	curIdx := -1
-	for _, e := range entries {
-		if e.IsDir {
+	limit := min(len(dirEntries), MaxEntries)
+
+	type sibItem struct {
+		path  string
+		lower string
+	}
+	items := make([]sibItem, 0, limit)
+	for i := 0; i < limit; i++ {
+		de := dirEntries[i]
+		name := de.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}
-		if fi, err := os.Stat(e.Path); err == nil {
-			if err := buffer.ValidatePathMode(e.Path, fi); err != nil {
+		if de.IsDir() {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		typ := de.Type()
+		if !typ.IsRegular() {
+			// Only stat symlinks or non-regular entries to validate safety.
+			if typ&os.ModeSymlink != 0 || typ == 0 {
+				fi, err := os.Stat(full)
+				if err != nil || fi.IsDir() || buffer.ValidatePathMode(full, fi) != nil {
+					continue
+				}
+			} else {
 				continue
 			}
 		}
-		if e.Path == absPath {
-			curIdx = len(files)
+		items = append(items, sibItem{path: full, lower: strings.ToLower(name)})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].lower < items[j].lower
+	})
+	files := make([]string, len(items))
+	curIdx := -1
+	for i, it := range items {
+		files[i] = it.path
+		if it.path == absPath {
+			curIdx = i
 		}
-		files = append(files, e.Path)
 	}
 	return files, curIdx
 }
@@ -156,6 +216,9 @@ func sortEntries(entries []Entry, by sortMode) {
 		case sortDate:
 			return entries[i].ModTime.After(entries[j].ModTime)
 		default:
+			if entries[i].lowerName != "" || entries[j].lowerName != "" {
+				return entries[i].lowerName < entries[j].lowerName
+			}
 			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 		}
 	})
@@ -219,8 +282,12 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 	applyView := func() []Entry {
 		low := strings.ToLower(filter)
 		out := make([]Entry, 0, len(allEntries))
-		for _, e := range allEntries {
-			if low == "" || strings.Contains(strings.ToLower(e.Name), low) {
+		for i := range allEntries {
+			if sortBy == sortSize || sortBy == sortDate {
+				allEntries[i].ensureStat()
+			}
+			e := allEntries[i]
+			if low == "" || strings.Contains(e.lowerName, low) {
 				out = append(out, e)
 			}
 		}
@@ -300,6 +367,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 					dst.WriteString(term.ClearEOL + "\r\n")
 					continue
 				}
+				view[idx].ensureStat()
 				e := view[idx]
 				marker := "  "
 				if idx == selected {

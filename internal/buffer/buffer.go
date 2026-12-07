@@ -14,16 +14,20 @@ import (
 // Buffer stores file or stream bytes with a zero-GC []int64 line-offset index.
 // For regular files it uses read-only mmap; for pipes it streams asynchronously.
 type Buffer struct {
-	mu      sync.RWMutex
-	name    string
-	path    string // non-empty for reloadable regular files
-	data    []byte
-	mapped  bool // true when data is backed by unix.Mmap
-	gzipped bool
-	lines   []int64 // byte offset of the start of each line
-	done    bool    // true once all bytes have been loaded
-	err     error
-	onChunk chan struct{} // non-blocking signal when async reader appends data
+	mu        sync.RWMutex
+	name      string
+	path      string // non-empty for reloadable regular files
+	data      []byte
+	mapped    bool // true when data is backed by unix.Mmap
+	gzipped   bool
+	lines     []int64 // byte offset of every stride-th line start
+	stride    int     // 1 for dense index, SparseStride (64) for huge files (>64 MiB)
+	lineCount int     // total indexed lines
+	done      bool    // true once all bytes have been loaded and indexed
+	err       error
+	onChunk   chan struct{} // non-blocking signal when async reader/indexer appends lines
+	cancelIdx chan struct{} // closed by Close() to stop background mmap indexer
+	idxDone   chan struct{} // closed when background mmap indexer exits
 }
 
 const (
@@ -34,6 +38,13 @@ const (
 	// MmapThreshold uses read-only mmap only for files >= 4 MiB; smaller files are read
 	// into memory so in-place truncation (e.g. `> app.log`) can never trigger SIGBUS.
 	MmapThreshold = 4 * 1024 * 1024
+	// SparseIndexThreshold switches to 64x-smaller sparse line indexing + background
+	// indexing for huge files (e.g. 2 GB - 10 GB logs) so startup is instant and RAM stays tiny.
+	SparseIndexThreshold = 64 * 1024 * 1024
+	// SparseStride stores 1 byte offset per 64 lines for files above SparseIndexThreshold.
+	SparseStride = 64
+	// InitialSyncIndexBytes is the prefix indexed synchronously (<2 ms) before rendering frame 1.
+	InitialSyncIndexBytes = 4 * 1024 * 1024
 )
 
 // ValidatePathMode rejects directories, sockets, and device nodes (except /dev/null)
@@ -113,6 +124,18 @@ func OpenFile(path string) (*Buffer, error) {
 			if err == nil {
 				b.data = mapped
 				b.mapped = true
+				if size > SparseIndexThreshold {
+					b.stride = SparseStride
+					b.done = false
+					b.onChunk = make(chan struct{}, 1)
+					b.cancelIdx = make(chan struct{})
+					b.idxDone = make(chan struct{})
+					firstEnd := min(len(mapped), InitialSyncIndexBytes)
+					b.buildIndexRangeLocked(0, firstEnd)
+					go b.indexMmapAsync(firstEnd)
+					return b, nil
+				}
+				b.stride = 1
 				b.buildIndexLocked(0)
 				return b, nil
 			}
@@ -180,30 +203,79 @@ func FromReaderAsync(name string, r io.Reader) *Buffer {
 
 // buildIndexLocked scans b.data starting at fromOffset using SIMD-accelerated bytes.IndexByte.
 func (b *Buffer) buildIndexLocked(fromOffset int) {
-	if len(b.data) == 0 {
-		b.lines = nil
+	b.buildIndexRangeLocked(fromOffset, len(b.data))
+}
+
+func (b *Buffer) buildIndexRangeLocked(fromOffset, endOffset int) {
+	if endOffset <= 0 || len(b.data) == 0 {
+		if len(b.data) == 0 {
+			b.lines = nil
+			b.lineCount = 0
+		}
 		return
 	}
-	if len(b.lines) == 0 {
-		b.lines = append(b.lines, 0)
+	if endOffset > len(b.data) {
+		endOffset = len(b.data)
 	}
-	// If the previous chunk ended right after a '\n', remove the provisional trailing offset
-	// only if we already added it; simpler: only add a new line start when there's a byte after '\n'.
+	stride := b.stride
+	if stride <= 0 {
+		stride = 1
+		b.stride = 1
+	}
+	if b.lineCount == 0 {
+		b.lines = append(b.lines, 0)
+		b.lineCount = 1
+	}
 	pos := fromOffset
 	if fromOffset > 0 && b.data[fromOffset-1] == '\n' {
-		// Previous chunk ended with '\n', and now we have new bytes starting at fromOffset.
-		b.lines = append(b.lines, int64(fromOffset))
+		if b.lineCount%stride == 0 {
+			b.lines = append(b.lines, int64(fromOffset))
+		}
+		b.lineCount++
 	}
-	for pos < len(b.data) {
-		idx := bytes.IndexByte(b.data[pos:], '\n')
+	for pos < endOffset {
+		idx := bytes.IndexByte(b.data[pos:endOffset], '\n')
 		if idx < 0 {
 			break
 		}
 		next := pos + idx + 1
-		if next < len(b.data) {
-			b.lines = append(b.lines, int64(next))
+		if next < endOffset {
+			if b.lineCount%stride == 0 {
+				b.lines = append(b.lines, int64(next))
+			}
+			b.lineCount++
 		}
 		pos = next
+	}
+}
+
+func (b *Buffer) indexMmapAsync(startOffset int) {
+	defer close(b.idxDone)
+	const chunkBytes = 16 * 1024 * 1024 // 16 MiB chunks so cancellation is prompt
+	pos := startOffset
+	total := len(b.data)
+	for pos < total {
+		select {
+		case <-b.cancelIdx:
+			return
+		default:
+		}
+		end := min(pos+chunkBytes, total)
+		b.mu.Lock()
+		b.buildIndexRangeLocked(pos, end)
+		b.mu.Unlock()
+		select {
+		case b.onChunk <- struct{}{}:
+		default:
+		}
+		pos = end
+	}
+	b.mu.Lock()
+	b.done = true
+	b.mu.Unlock()
+	select {
+	case b.onChunk <- struct{}{}:
+	default:
 	}
 }
 
@@ -222,21 +294,43 @@ func (b *Buffer) Reload() error {
 	b.mu.Lock()
 	oldData := b.data
 	oldMapped := b.mapped
+	oldCancel := b.cancelIdx
+	oldIdxDone := b.idxDone
 	b.data = fresh.data
 	b.mapped = fresh.mapped
 	b.gzipped = fresh.gzipped
 	b.lines = fresh.lines
-	b.done = true
+	b.stride = fresh.stride
+	b.lineCount = fresh.lineCount
+	b.done = fresh.done
+	b.cancelIdx = fresh.cancelIdx
+	b.idxDone = fresh.idxDone
 	b.mu.Unlock()
 
+	if oldCancel != nil {
+		close(oldCancel)
+		<-oldIdxDone
+	}
 	if oldMapped && len(oldData) > 0 {
 		_ = unix.Munmap(oldData)
 	}
 	return nil
 }
 
-// Close releases any mmap backing memory.
+// Close releases any mmap backing memory and stops any background indexer cleanly.
 func (b *Buffer) Close() error {
+	b.mu.Lock()
+	cancel := b.cancelIdx
+	idxDone := b.idxDone
+	b.cancelIdx = nil
+	b.idxDone = nil
+	b.mu.Unlock()
+
+	if cancel != nil {
+		close(cancel)
+		<-idxDone
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.mapped && len(b.data) > 0 {
@@ -292,7 +386,7 @@ func (b *Buffer) Updates() <-chan struct{} {
 func (b *Buffer) LineCount() int {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return len(b.lines)
+	return b.lineCount
 }
 
 // Line returns line i (0-based) without trailing \r or \n.
@@ -300,15 +394,38 @@ func (b *Buffer) LineCount() int {
 func (b *Buffer) Line(i int) []byte {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if i < 0 || i >= len(b.lines) {
+	if i < 0 || i >= b.lineCount {
 		return nil
 	}
-	start := b.lines[i]
-	var end int64
-	if i+1 < len(b.lines) {
-		end = b.lines[i+1]
+	var start, end int64
+	stride := b.stride
+	if stride <= 1 {
+		start = b.lines[i]
+		if i+1 < len(b.lines) {
+			end = b.lines[i+1]
+		} else {
+			end = int64(len(b.data))
+		}
 	} else {
-		end = int64(len(b.data))
+		chunk := i / stride
+		if chunk >= len(b.lines) {
+			return nil
+		}
+		pos := int(b.lines[chunk])
+		rem := i % stride
+		for r := 0; r < rem; r++ {
+			nl := bytes.IndexByte(b.data[pos:], '\n')
+			if nl < 0 {
+				return nil
+			}
+			pos += nl + 1
+		}
+		start = int64(pos)
+		if nl := bytes.IndexByte(b.data[pos:], '\n'); nl >= 0 {
+			end = int64(pos + nl + 1)
+		} else {
+			end = int64(len(b.data))
+		}
 	}
 	line := b.data[start:end]
 	if len(line) > 0 && line[len(line)-1] == '\n' {
@@ -319,7 +436,7 @@ func (b *Buffer) Line(i int) []byte {
 	}
 	// While an async stdin stream is still appending, return an isolated copy
 	// so callers never alias b.data concurrently with append().
-	if !b.done {
+	if !b.done && !b.mapped {
 		cp := make([]byte, len(line))
 		copy(cp, line)
 		return cp
