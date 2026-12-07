@@ -7,8 +7,10 @@ Open source code, logs, archives, images, audio tags, PDFs, EPUBs, or directorie
 ## Features
 
 - **Pager**: `mmap` for large files (sparse index above 64 MiB), streaming stdin (`cmd | fl`), `.gz` files, live `G` follow, `/` smartcase search, `f` line filter, `w` word wrap, and emoji/CJK-safe width handling.
-- **Syntax highlighting**: Go, Shell, YAML, Python, TypeScript/JavaScript, Java, Processing, CSS/SCSS/Less, Nix, RPM `.spec`, JSON (`p` pretty-print), Markdown (`v` Mermaid diagrams), HTML/XML, CSV/TSV (`t` table view), Makefile, Dockerfile, `.env` (`S` secret masking), M3U, SRT, NFO (`c` CP437), and `.let`/`.lrc`. See [Supported Files](wiki/architectures/supported-files.md) for the full list.
+- **Syntax highlighting**: See [Supported Files](wiki/architectures/supported-files.md) for the full list.
 - **Directory & link navigation**: Browse directories (`fl .`), step through sibling files with `←`/`→` (`-b`), and follow links in Markdown, HTML, M3U, and Go imports (`Tab`/`Enter`, `Home`/`Ctrl-O` back). Supports optional Nerd Font or Unicode icons via `--icons`.
+
+
 - **File inspectors**:
   - **Archives**: `.zip` and `.iso` (ISO 9660) browsing with in-memory file preview (`Enter`).
   - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata (`m`).
@@ -33,17 +35,6 @@ ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
 
 Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases):
 
-```bash
-# Example (Linux amd64)
-tar -xzf filelens_<version>_linux_amd64.tar.gz
-sudo install -m755 filelens /usr/local/bin/filelens
-sudo ln -sf /usr/local/bin/filelens /usr/local/bin/fl
-
-# Or build from source
-make build
-sudo make install
-```
-
 ### Optional: Visual PDF Page Rendering
 
 PDF text and metadata extraction work out of the box with no external tools. To render PDF pages visually with `v` (Kitty Graphics Protocol or TrueColor half-blocks), install `poppler` (`pdftoppm`) or `mupdf` (`mutool`):
@@ -60,7 +51,7 @@ sudo apt-get install -y --no-install-recommends poppler-utils
 
 ### Copying Text
 
-Mouse capture is off by default, so you can select text normally and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux). Press `l` to hide line numbers before selecting multiple lines. When `--mouse` is active, hold `Shift` while dragging to select text.
+Mouse capture is off by default (I'll turn it on in release 0.7 probably), so you can select text normally and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux). Press `l` to hide line numbers before selecting multiple lines. When `--mouse` is active, hold `Shift` while dragging to select text.
 
 ## Usage
 
