@@ -1,22 +1,23 @@
-# 🗃️🔍 FileLens (`fl`)
+# FileLens (`fl`)
 
-A fast, tiny, strictly read-only terminal file viewer and inspector written in Go, designed for 64-bit Linux and macOS.
+A read-only terminal file viewer and inspector written in Go, built for 64-bit Linux and macOS.
+
+Open source code, logs, archives, images, audio tags, PDFs, EPUBs, or directories from a single static binary without modifying anything on disk.
 
 ## Features
 
-- **Fast Pager**: Read-only `mmap` for large files (≥ 4 MiB), streaming stdin (`cmd | fl`), transparent `.gz`, non-blocking `G` live reload (`tail -f` with live keyboard), smartcase `/` search, `f` line filtering, word-boundary wrap (`w` / `[wrap]`), and grapheme-safe emoji/CJK rendering.
-- **Modular Syntax Highlighting**: `.go`, `.sh`/`.bash`/`.zsh`, `.yml`/`.yaml`, `.py`, `.ts`/`.tsx`/`.js`/`.jsx` (Node.js & p5.js), `.java`, `.pde` (Processing), `.css`/`.scss`/`.less`, `.nix`, `.spec`, `.json`/`.jsonl` (`p` pretty-print), `.md` (`v` Unicode Mermaid diagrams), `.html`/`.xml`, `.csv`/`.tsv` (`t` table align), `Makefile`, `Dockerfile`, `.env` (`S` mask secrets), `.m3u`, `.srt`, `.nfo` (`c` CP437), and `.let`/`.lrc` — see [Supported Files](wiki/architectures/supported-files.md) for the full table.
-- **Link & Browse Navigation**: Follow Markdown, HTML, M3U, and Go import links (`Tab` → `Enter`, `Home`/`Ctrl-O` back, `]` forward), or open Browse Mode (`-b` / `fl <dir>`) to step through sibling files with `←`/`→` and return to the parent directory with `Home` or `u`.
-- **Inspectors (Strictly Read-Only)**:
-  - **Archives**: `.zip` and ISO 9660 (`.iso`) browsers with in-memory `Enter` drill-down.
-  - **Images**: PNG, JPEG, GIF, WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata toggle (`m`).
-  - **Audio**: MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tags with embedded cover art (never decodes or plays audio).
-  - **EPUB Books**: Pure-Go OPF and XHTML-to-Markdown book reader with Table of Contents, automatic word wrap, and `v` cover art preview.
-  - **PDF**: Pure-Go page text and metadata extractor (`-m` / `--json`), plus optional `v` visual page rendering via `pdftoppm` or `mutool` through Kitty / TrueColor (`z` cycles `fit`/`wide`/`orig`).
-  - **BitTorrent**: `.torrent` Bencode inspector with SHA-1 InfoHash, trackers, and file list.
-  - **Binary**: Automatic canonical hex + ASCII dump fallback.
-- **Unified Metadata Mode (`-m` / `--json`)**: Instant `exiftool`/`mediainfo`-style summary for any file type, with JSON output for `jq`.
-- **Fail-Closed Self-Upgrade (`--upgrade`)**: Verifies SHA-256 `checksums.txt`, enforces semver downgrade protection, and atomically replaces the binary.
+- **Pager**: `mmap` for large files (sparse index above 64 MiB), streaming stdin (`cmd | fl`), `.gz` files, live `G` follow, `/` smartcase search, `f` line filter, `w` word wrap, and emoji/CJK-safe width handling.
+- **Syntax highlighting**: Go, Shell, YAML, Python, TypeScript/JavaScript, Java, Processing, CSS/SCSS/Less, Nix, RPM `.spec`, JSON (`p` pretty-print), Markdown (`v` Mermaid diagrams), HTML/XML, CSV/TSV (`t` table view), Makefile, Dockerfile, `.env` (`S` secret masking), M3U, SRT, NFO (`c` CP437), and `.let`/`.lrc`. See [Supported Files](wiki/architectures/supported-files.md) for the full list.
+- **Directory & link navigation**: Browse directories (`fl .`), step through sibling files with `←`/`→` (`-b`), and follow links in Markdown, HTML, M3U, and Go imports (`Tab`/`Enter`, `Home`/`Ctrl-O` back). Supports optional Nerd Font or Unicode icons via `--icons`.
+- **File inspectors**:
+  - **Archives**: `.zip` and `.iso` (ISO 9660) browsing with in-memory file preview (`Enter`).
+  - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata (`m`).
+  - **Audio**: MP3 (ID3v1/v2) and FLAC tags, stream properties, and embedded cover art (metadata only, no playback).
+  - **EPUB**: Built-in reader with Table of Contents, word wrap, and cover art (`v`).
+  - **PDF**: Built-in text and metadata extraction, plus optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`).
+  - **BitTorrent & binary**: `.torrent` InfoHash, trackers, and file list; automatic hex + ASCII dump for binary files.
+- **Metadata output (`-m` / `--json`)**: Quick summary for any file type, with JSON output for scripting or `jq`.
+- **Self-upgrade (`--upgrade`)**: Downloads the latest release, verifies SHA-256 `checksums.txt`, prevents downgrades, and replaces the binary atomically.
 
 ## Install
 
@@ -45,7 +46,7 @@ sudo make install
 
 ### Optional: Visual PDF Page Rendering
 
-FileLens extracts PDF text and metadata in pure Go with no extra tools. To render PDF pages visually with the `v` key (Kitty Graphics Protocol or TrueColor half-blocks), install `poppler` (`pdftoppm`) or `mupdf` (`mutool`):
+PDF text and metadata extraction work out of the box with no external tools. To render PDF pages visually with `v` (Kitty Graphics Protocol or TrueColor half-blocks), install `poppler` (`pdftoppm`) or `mupdf` (`mutool`):
 
 ```bash
 # macOS (Homebrew)
@@ -68,7 +69,7 @@ fl main.go                  # Interactive pager with syntax highlighting
 fl -b photo1.jpg            # Browse mode: ←/→ step sibling files, Home/u opens parent dir
 fl ./internal               # Read-only directory browser
 fl archive.zip              # Read-only zip / .iso inspector (Enter previews in-memory)
-fl book.epub                # Pure-Go EPUB reader with TOC, word wrap & 'v' cover art
+fl book.epub                # EPUB reader with TOC, word wrap, and 'v' cover art
 fl song.flac                # Audio tags, stream info & embedded cover art
 fl -m photo.jpg             # Metadata-only summary (EXIF, dimensions, size)
 fl -m --json *.flac         # Machine-readable JSON metadata
@@ -98,9 +99,9 @@ fl --upgrade                # Self-upgrade to the latest verified release
 | `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |
 | `q` | Quit |
 
-## Configuration (12-Factor)
+## Configuration
 
-All settings are controlled via environment variables and CLI flags (flags take precedence):
+Settings can be set via environment variables or CLI flags (flags take precedence):
 
 `NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
