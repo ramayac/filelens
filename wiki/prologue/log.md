@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Sync wiki and AGENTS.md with v0.3.1 refactor and PDF loop incident
+
+- Updated `wiki/prologue/repo-map.md` and `AGENTS.md` for `cmd/filelens/interactive.go` and unified `nav.BrowseAction`.
+- Updated `wiki/architectures/inspectors-and-navigation.md` with EPUB reader, `internal/pdf/gopdf`, unified `nav.BrowseAction`, and directory cursor retention.
+- Added Incident 9 (PDF stream infinite loop) to `wiki/incidents/lessons-learned.md`.
+
 ## [2026-12-06] ingest | Add EPUB reader, word wrap, resource guards, and migrate docs into wiki
 
 - Added `wiki/architectures/supported-files.md` (migrated from `docs/SUPPORTED_FILES.md`, updated with EPUB books, word wrap, and resource guards).

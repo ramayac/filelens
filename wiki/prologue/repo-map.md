@@ -20,7 +20,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 
 ## High-Signal Areas
 
-- `cmd/filelens/main.go` — CLI entry point, 12-factor config loading, mode dispatch, and flat interactive navigation loop.
+- `cmd/filelens/main.go` & `cmd/filelens/interactive.go` — CLI entry point, 12-factor config loading, non-interactive dispatch (`-m`/`--cat`), and flat interactive navigation loop with unified `nav.BrowseAction`.
 - `internal/config/` — Pure `Parse(args, getenv)` config parser and `FuzzParseArgs` fuzz test.
 - `internal/buffer/` — File and stream storage with 4 MiB `mmap` threshold, `[]int64` line index, transparent `.gz`, and device safety checks.
 - `internal/term/` — Raw terminal setup, single shared `tty.Keys()` reader, 64 KiB buffered ANSI renderer, word-boundary wrapping (`WordWrapRanges`), and `rivo/uniseg` width slicing.

@@ -73,3 +73,10 @@ related:
 
 - **Symptom**: Opening an AES-encrypted PDF 1.7 caused the pure-Go parser (`dslipak/pdf`) to error, dropping into `[hex]` and silently disabling `v` visual mode. Missing `pdftoppm` on the local machine also produced no feedback on `v`.
 - **Fix**: Made `pdfview.Parse` return a valid fallback `Document` on parser errors, added `EnrichFromPoppler` (`pdfinfo` for page count/tags and `pdftotext` for AES text extraction), enabled `v` on all PDFs, and displayed a clear status-bar install hint when `pdftoppm`/`mutool` is absent.
+
+## 9. PDF Stream Infinite Loop (121% CPU Freeze)
+
+- **Symptom**: Opening a PDF with a truncated or malformed `FlateDecode` stream froze `fl` at 100%+ CPU.
+- **Root Cause**: Upstream `dslipak/pdf@v0.0.2` removed `panic()` from `buffer.errorf()`, so `buffer.reload()` returned a non-EOF read error without setting `b.eof = true`. `readByte()` returned `'\n'` forever and `readToken()` spun indefinitely.
+- **Fix**: Vendored the parser into `internal/pdf/gopdf/`, set `b.eof = true` on any zero-byte read error in `reload()`, added a `2,000,000`-token cap in `Interpret`, added 10-second `exec.CommandContext` timeouts for poppler/mupdf tools, and added `internal/guard` (`FILELENS_MEM_LIMIT` + `--debug` stall watchdog).
+- **Rule**: Any custom lexer or stream loop must mark EOF on read errors and enforce an iteration budget.

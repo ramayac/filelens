@@ -31,7 +31,9 @@ Always prefer `make` targets for consistency:
 ## Architecture & Directory Map
 
 ```text
-cmd/filelens/main.go       # Entry point, 12-factor config, mode dispatch & history loop
+cmd/filelens/
+  main.go                  # Entry point, 12-factor config, -m / --cat dispatch
+  interactive.go           # Flat interactive navigation loop, unified BrowseAction & in-memory viewer
 internal/
   config/                  # Pure Parse(args, getenv) + FuzzParseArgs (NO_COLOR, FILELENS_*)
   buffer/                  # Read-only mmap, []int64 line-offset index, async stdin, .gz
