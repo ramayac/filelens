@@ -102,7 +102,7 @@ fl --upgrade                # Self-upgrade to the latest verified release
 
 All settings are controlled via environment variables and CLI flags (flags take precedence):
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
 See the [Project Wiki](wiki/index.md) for architecture, runbooks, and [Supported Files](wiki/architectures/supported-files.md).
 

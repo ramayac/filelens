@@ -191,6 +191,7 @@ func (s sortMode) String() string {
 // Pressing Enter on a file invokes onOpen(entryName, entryBytes).
 func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
+	iconMode := term.ResolveIconMode(cfg.Icons, cfg.NoColor)
 	selected := 0
 	top := 0
 	sortBy := sortPath
@@ -233,11 +234,16 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		if selected >= len(view) {
 			selected = max(len(view)-1, 0)
 		}
-		if selected < top {
-			top = selected
-		}
-		if selected >= top+bodyH {
-			top = selected - bodyH + 1
+		margin := min(4, max((bodyH-1)/2, 0))
+		if len(view) <= bodyH {
+			top = 0
+		} else {
+			if selected < top+margin {
+				top = max(selected-margin, 0)
+			}
+			if selected >= top+bodyH-margin {
+				top = min(selected-bodyH+margin+1, len(view)-bodyH)
+			}
 		}
 
 		scr := term.NewScreen(tty.Out())
@@ -269,44 +275,66 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		dst.WriteString("\r\n")
 
 		// Rows
-		for row := 0; row < bodyH; row++ {
-			idx := top + row
-			if idx >= len(view) {
+		if len(view) == 0 {
+			emptyMsg := "  (empty archive)"
+			if filter != "" {
+				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
+			}
+			for row := 0; row < bodyH; row++ {
+				if row == bodyH/2 {
+					if !cfg.NoColor {
+						dst.WriteString("\x1b[38;5;244m")
+					}
+					cut, _ := term.SliceCols(emptyMsg, 0, w)
+					dst.WriteString(cut)
+					if !cfg.NoColor {
+						dst.WriteString(term.Reset)
+					}
+				}
 				dst.WriteString(term.ClearEOL + "\r\n")
-				continue
 			}
-			e := view[idx]
-			marker := "  "
-			if idx == selected {
-				marker = "> "
-				if !cfg.NoColor {
-					dst.WriteString(term.ReverseOn)
+		} else {
+			for row := 0; row < bodyH; row++ {
+				idx := top + row
+				if idx >= len(view) {
+					dst.WriteString(term.ClearEOL + "\r\n")
+					continue
 				}
-			}
-			var line string
-			if cfg.NoColor || idx == selected {
-				line = fmt.Sprintf("%s%9s  %9s  %-16s  %s",
-					marker, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
-					e.Modified.Format("2006-01-02 15:04"), e.Name)
-			} else {
-				dim := "\x1b[38;5;244m"
-				nameDisp := term.HighlightSubstring(e.Name, filter, false)
-				if e.IsDir {
-					nameDisp = "\x1b[1;38;5;81m" + nameDisp + term.Reset
+				e := view[idx]
+				marker := "  "
+				if idx == selected {
+					marker = "> "
+					if !cfg.NoColor {
+						dst.WriteString(term.ReverseOn)
+					}
 				}
-				line = fmt.Sprintf("%s%s%9s  %9s  %-16s%s  %s",
-					marker, dim, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
-					e.Modified.Format("2006-01-02 15:04"), term.Reset, nameDisp)
+				icon := term.FileIcon(e.Name, e.IsDir, false, iconMode)
+				var line string
+				if cfg.NoColor || idx == selected {
+					line = fmt.Sprintf("%s%9s  %9s  %-16s  %s%s",
+						marker, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
+						e.Modified.Format("2006-01-02 15:04"), icon, e.Name)
+				} else {
+					dim := "\x1b[38;5;244m"
+					nameDisp := term.HighlightSubstring(e.Name, filter, false)
+					if e.IsDir {
+						icon = "\x1b[1;38;5;81m" + icon + term.Reset
+						nameDisp = "\x1b[1;38;5;81m" + nameDisp + term.Reset
+					}
+					line = fmt.Sprintf("%s%s%9s  %9s  %-16s%s  %s%s",
+						marker, dim, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
+						e.Modified.Format("2006-01-02 15:04"), term.Reset, icon, nameDisp)
+				}
+				cut, u := term.SliceCols(line, 0, w)
+				dst.WriteString(cut)
+				if idx == selected && u < w {
+					dst.WriteString(strings.Repeat(" ", w-u))
+				}
+				if idx == selected && !cfg.NoColor {
+					dst.WriteString(term.Reset)
+				}
+				dst.WriteString(term.ClearEOL + "\r\n")
 			}
-			cut, u := term.SliceCols(line, 0, w)
-			dst.WriteString(cut)
-			if idx == selected && u < w {
-				dst.WriteString(strings.Repeat(" ", w-u))
-			}
-			if idx == selected && !cfg.NoColor {
-				dst.WriteString(term.Reset)
-			}
-			dst.WriteString(term.ClearEOL + "\r\n")
 		}
 
 		// Footer

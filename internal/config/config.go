@@ -35,6 +35,7 @@ type Config struct {
 	FromSource         bool
 	RequireAttestation bool
 	Theme              string
+	Icons              string // auto, nerd, unicode, none
 	TabSize            int
 	ShowVersion        bool
 	ShowHelp           bool
@@ -48,6 +49,7 @@ func Default() Config {
 		Wrap:        false,
 		CSVTable:    true,
 		Theme:       "dark",
+		Icons:       "auto",
 		TabSize:     4,
 	}
 }
@@ -69,6 +71,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	}
 	if v := strings.TrimSpace(getenv("FILELENS_THEME")); v != "" {
 		cfg.Theme = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_ICONS")); v != "" {
+		cfg.Icons = strings.ToLower(v)
 	}
 	if v := strings.TrimSpace(getenv("FILELENS_TABSIZE")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 16 {
@@ -120,6 +125,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.FromSource, "from-source", false, "with --upgrade, install from source via pinned go install")
 	fs.BoolVar(&cfg.RequireAttestation, "require-attestation", false, "with --upgrade, fail if build provenance attestation is unavailable")
 	fs.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme (dark, light)")
+	fs.StringVar(&cfg.Icons, "icons", cfg.Icons, "icon set: auto, nerd, unicode, none")
 	fs.IntVar(&cfg.TabSize, "tabsize", cfg.TabSize, "tab stop width (1-16)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
 	fs.BoolVar(&cfg.ShowVersion, "V", false, "print version and exit")
@@ -147,6 +153,15 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		}
 	default:
 		return cfg, fmt.Errorf("unknown --theme %q (supported: dark, light)", cfg.Theme)
+	}
+	cfg.Icons = strings.ToLower(strings.TrimSpace(cfg.Icons))
+	switch cfg.Icons {
+	case "", "auto", "nerd", "unicode", "none":
+		if cfg.Icons == "" {
+			cfg.Icons = "auto"
+		}
+	default:
+		return cfg, fmt.Errorf("unknown --icons %q (supported: auto, nerd, unicode, none)", cfg.Icons)
 	}
 
 	if linesSpec != "" {
@@ -237,6 +252,7 @@ Flags:
   --mask-secrets     Mask secret values in .env / properties files
   --csv-table        Open CSV/TSV files as aligned Unicode tables (default true)
   --theme NAME       Color theme: dark (default) or light
+  --icons MODE       Icon mode: auto (default), nerd, unicode, or none
   --tabsize N        Tab width 1-16 (default 4)
   --no-color         Disable colors (also respects NO_COLOR)
   --debug            Write diagnostic logs to stderr
@@ -246,6 +262,6 @@ Flags:
 Environment (12-factor):
   NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
   FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
-  FILELENS_CSV_TABLE, FILELENS_MEM_LIMIT (MiB, default 512)
+  FILELENS_CSV_TABLE, FILELENS_ICONS, FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

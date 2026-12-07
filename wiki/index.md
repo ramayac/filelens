@@ -34,6 +34,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 ## Decisions
 
 - [decisions/raw-term-and-custom-lexers.md](decisions/raw-term-and-custom-lexers.md) | Why FileLens uses golang.org/x/term and custom lexers instead of Bubbletea and Chroma.
+- [decisions/optional-icons-without-embedded-font.md](decisions/optional-icons-without-embedded-font.md) | Why FileLens uses --icons=auto|nerd|unicode|none without embedding a .ttf font.
 
 ## Incidents and Lessons Learned
 

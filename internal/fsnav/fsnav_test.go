@@ -37,3 +37,18 @@ func TestListDirAndStepSibling(t *testing.T) {
 		t.Errorf("SiblingBadge: got %q, want [1/2]", badge)
 	}
 }
+
+func TestClampScrolloff(t *testing.T) {
+	// Total fits in viewport -> top always 0
+	if got := clampScrolloff(5, 3, 10, 20, 4); got != 0 {
+		t.Errorf("fit viewport: got %d, want 0", got)
+	}
+	// Moving down near bottom edge pushes viewport forward with 4-line margin
+	if got := clampScrolloff(17, 0, 100, 20, 4); got != 2 {
+		t.Errorf("scrolloff down: got %d, want 2", got)
+	}
+	// Moving up near top edge pulls viewport up with 4-line margin
+	if got := clampScrolloff(12, 10, 100, 20, 4); got != 8 {
+		t.Errorf("scrolloff up: got %d, want 8", got)
+	}
+}

@@ -334,10 +334,20 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			status = " " + name + " │" + hints
 		}
 		if !p.cfg.NoColor {
-			modePill := fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s %s", p.lang.Name(), p.theme.StatusBar)
+			useNerd := term.ResolveIconMode(p.cfg.Icons, false) == "nerd"
+			var modePill, rightStyled string
+			extraCaps := 0
+			if useNerd {
+				// Yazi-style rounded Powerline caps (U+E0B6 / U+E0B4)
+				modePill = fmt.Sprintf("\x1b[38;5;110;48;5;236m\ue0b6\x1b[1;38;5;232;48;5;110m %s \x1b[0;38;5;110;48;5;236m\ue0b4%s", p.lang.Name(), p.theme.StatusBar)
+				rightStyled = fmt.Sprintf("\x1b[38;5;110;48;5;236m\ue0b6\x1b[1;38;5;232;48;5;110m %s \x1b[0;38;5;110;48;5;236m\ue0b4%s %d/%d ", posLabel, p.theme.StatusBar, min(p.topLine+1, max(total, 1)), total)
+				extraCaps = 4
+			} else {
+				modePill = fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s %s", p.lang.Name(), p.theme.StatusBar)
+				rightStyled = fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s \x1b[0m%s %d/%d ", posLabel, p.theme.StatusBar, min(p.topLine+1, max(total, 1)), total)
+			}
 			rightPlain := fmt.Sprintf(" %d/%d (%s) ", min(p.topLine+1, max(total, 1)), total, posLabel)
-			rightStyled := fmt.Sprintf("\x1b[1;38;5;232;48;5;110m %s \x1b[0m%s %d/%d ", posLabel, p.theme.StatusBar, min(p.topLine+1, max(total, 1)), total)
-			leftBudget := w - term.DisplayWidth(rightPlain) - term.DisplayWidth(p.lang.Name()) - 3
+			leftBudget := w - term.DisplayWidth(rightPlain) - term.DisplayWidth(p.lang.Name()) - 3 - extraCaps
 			if leftBudget > 4 {
 				leftTrim, used := term.SliceCols(status, 0, leftBudget)
 				pad := leftBudget - used

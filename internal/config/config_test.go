@@ -85,6 +85,12 @@ func TestParseValidationErrors(t *testing.T) {
 	if _, err := Parse([]string{"--theme", "neon"}, nil); err == nil {
 		t.Error("expected error for unknown theme")
 	}
+	if _, err := Parse([]string{"--icons", "emoji"}, nil); err == nil {
+		t.Error("expected error for unknown icons mode")
+	}
+	if cfgI, err := Parse([]string{"--icons", "nerd"}, nil); err != nil || cfgI.Icons != "nerd" {
+		t.Errorf("expected Icons=nerd, got %+v err=%v", cfgI, err)
+	}
 	cfg, err := Parse([]string{"-h"}, nil)
 	if err != nil || !cfg.ShowHelp {
 		t.Errorf("expected ShowHelp=true, err=nil; got %+v, %v", cfg, err)
@@ -97,11 +103,11 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 		"--meta", "--json", "--cat", "--lines", "--browse",
 		"--upgrade", "--from-source", "--require-attestation",
 		"--line-numbers", "--wrap", "--raw-ansi", "--mouse",
-		"--mask-secrets", "--csv-table", "--theme", "--tabsize",
+		"--mask-secrets", "--csv-table", "--theme", "--icons", "--tabsize",
 		"--no-color", "--debug", "--version", "--help",
 		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
 		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
-		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MEM_LIMIT",
+		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_ICONS", "FILELENS_MEM_LIMIT",
 	} {
 		if !strings.Contains(u, want) {
 			t.Errorf("UsageText missing %q (help text drifted from config)", want)

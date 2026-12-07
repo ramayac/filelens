@@ -184,6 +184,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		return DirResult{}, err
 	}
 	theme := lang.GetTheme(cfg.Theme)
+	iconMode := term.ResolveIconMode(cfg.Icons, cfg.NoColor)
 	showHidden := false
 	sortBy := sortName
 	filter := ""
@@ -245,12 +246,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		if selected >= len(view) {
 			selected = max(len(view)-1, 0)
 		}
-		if selected < top {
-			top = selected
-		}
-		if selected >= top+bodyH {
-			top = selected - bodyH + 1
-		}
+		top = clampScrolloff(selected, top, len(view), bodyH, 4)
 
 		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
@@ -279,49 +275,88 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		dst.WriteString("\r\n")
 
 		// Rows
-		for row := 0; row < bodyH; row++ {
-			idx := top + row
-			if idx >= len(view) {
+		if len(view) == 0 {
+			emptyMsg := "  (empty directory)"
+			if filter != "" {
+				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
+			}
+			for row := 0; row < bodyH; row++ {
+				if row == bodyH/2 {
+					if !cfg.NoColor {
+						dst.WriteString("\x1b[38;5;244m")
+					}
+					cut, _ := term.SliceCols(emptyMsg, 0, w)
+					dst.WriteString(cut)
+					if !cfg.NoColor {
+						dst.WriteString(term.Reset)
+					}
+				}
 				dst.WriteString(term.ClearEOL + "\r\n")
-				continue
 			}
-			e := view[idx]
-			marker := "  "
-			if idx == selected {
-				marker = "> "
-				if !cfg.NoColor {
-					dst.WriteString(term.ReverseOn)
+		} else {
+			for row := 0; row < bodyH; row++ {
+				idx := top + row
+				if idx >= len(view) {
+					dst.WriteString(term.ClearEOL + "\r\n")
+					continue
 				}
-			}
-			name := e.Name
-			sizeStr := archive.HumanSize(uint64(max(e.Size, 0)))
-			if e.IsDir {
-				name += "/"
-				sizeStr = "<DIR>"
-			}
-			var line string
-			if cfg.NoColor || idx == selected {
-				line = fmt.Sprintf("%s%-10s  %8s  %-16s  %s",
-					marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), name)
-			} else {
-				permCol := term.ColorPerm(e.Mode.String(), false)
-				dim := "\x1b[38;5;244m"
-				nameDisp := term.HighlightSubstring(name, filter, false)
-				if nc := entryNameColor(e); nc != "" {
-					nameDisp = nc + nameDisp + term.Reset
+				e := view[idx]
+				marker := "  "
+				if idx == selected {
+					marker = "> "
+					if !cfg.NoColor {
+						dst.WriteString(term.ReverseOn)
+					}
 				}
-				line = fmt.Sprintf("%s%s  %s%8s  %-16s%s  %s",
-					marker, permCol, dim, sizeStr, e.ModTime.Format("2006-01-02 15:04"), term.Reset, nameDisp)
+				name := e.Name
+				sizeStr := archive.HumanSize(uint64(max(e.Size, 0)))
+				if e.IsDir {
+					name += "/"
+					sizeStr = "<DIR>"
+				}
+				isSym := e.Mode&os.ModeSymlink != 0
+				icon := term.FileIcon(e.Name, e.IsDir, isSym, iconMode)
+				symSuffix := ""
+				if isSym {
+					if target, err := os.Readlink(e.Path); err == nil {
+						broken := false
+						if _, statErr := os.Stat(e.Path); statErr != nil {
+							broken = true
+						}
+						if cfg.NoColor || idx == selected {
+							symSuffix = " -> " + target
+						} else if broken {
+							symSuffix = " \x1b[3;38;5;203m-> " + target + " (broken)\x1b[0m"
+						} else {
+							symSuffix = " \x1b[3;38;5;244m-> " + target + "\x1b[0m"
+						}
+					}
+				}
+				var line string
+				if cfg.NoColor || idx == selected {
+					line = fmt.Sprintf("%s%-10s  %8s  %-16s  %s%s%s",
+						marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), icon, name, symSuffix)
+				} else {
+					permCol := term.ColorPerm(e.Mode.String(), false)
+					dim := "\x1b[38;5;244m"
+					nameDisp := term.HighlightSubstring(name, filter, false)
+					if nc := entryNameColor(e); nc != "" {
+						icon = nc + icon + term.Reset
+						nameDisp = nc + nameDisp + term.Reset
+					}
+					line = fmt.Sprintf("%s%s  %s%8s  %-16s%s  %s%s%s",
+						marker, permCol, dim, sizeStr, e.ModTime.Format("2006-01-02 15:04"), term.Reset, icon, nameDisp, symSuffix)
+				}
+				cut, u := term.SliceCols(line, 0, w)
+				dst.WriteString(cut)
+				if idx == selected && u < w {
+					dst.WriteString(strings.Repeat(" ", w-u))
+				}
+				if idx == selected && !cfg.NoColor {
+					dst.WriteString(term.Reset)
+				}
+				dst.WriteString(term.ClearEOL + "\r\n")
 			}
-			cut, u := term.SliceCols(line, 0, w)
-			dst.WriteString(cut)
-			if idx == selected && u < w {
-				dst.WriteString(strings.Repeat(" ", w-u))
-			}
-			if idx == selected && !cfg.NoColor {
-				dst.WriteString(term.Reset)
-			}
-			dst.WriteString(term.ClearEOL + "\r\n")
 		}
 
 		// Footer
@@ -532,6 +567,27 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			return DirResult{}, err
 		}
 	}
+}
+
+func clampScrolloff(selected, top, total, bodyH, scrolloff int) int {
+	if total <= bodyH {
+		return 0
+	}
+	margin := min(scrolloff, max((bodyH-1)/2, 0))
+	if selected < top+margin {
+		top = max(selected-margin, 0)
+	}
+	if selected >= top+bodyH-margin {
+		top = selected - bodyH + margin + 1
+	}
+	maxTop := max(total-bodyH, 0)
+	if top > maxTop {
+		top = maxTop
+	}
+	if top < 0 {
+		top = 0
+	}
+	return top
 }
 
 func entryNameColor(e Entry) string {

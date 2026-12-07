@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Add --icons (auto/nerd/unicode/none), symlink targets, scrolloff, and icon decision record
+
+- Added `internal/term/icons.go` and `--icons` / `FILELENS_ICONS` config.
+- Wired icons, symlink `-> target` display, `scrolloff=4`, and empty/no-match messages into `fsnav` and `archive`, plus rounded Nerd Font status pills in `pager`.
+- Added decision record `wiki/decisions/optional-icons-without-embedded-font.md` and updated `wiki/index.md`, `README.md`, and `docs/filelens.1`.
+
 ## [2026-12-07] ingest | Add Shell, YAML, Python, TS/JS/p5.js, Java, Processing, CSS, Nix, and RPM Spec lexers
 
 - Added compact table-driven language pack in `internal/lang/code/` and registered all 10 new languages in `internal/lang/all/all.go`.
