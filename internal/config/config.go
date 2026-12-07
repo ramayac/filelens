@@ -106,8 +106,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.LineNumbers, "n", cfg.LineNumbers, "show line numbers")
 	fs.BoolVar(&cfg.LineNumbers, "line-numbers", cfg.LineNumbers, "show line numbers")
 	fs.BoolVar(&noLineNumbers, "N", false, "hide line numbers")
-	fs.BoolVar(&cfg.Wrap, "w", cfg.Wrap, "soft-wrap long lines")
-	fs.BoolVar(&cfg.Wrap, "wrap", cfg.Wrap, "soft-wrap long lines")
+	fs.BoolVar(&cfg.Wrap, "w", cfg.Wrap, "word-wrap long lines")
+	fs.BoolVar(&cfg.Wrap, "wrap", cfg.Wrap, "word-wrap long lines")
 	fs.BoolVar(&cfg.RawANSI, "R", cfg.RawANSI, "pass through raw ANSI SGR color sequences")
 	fs.BoolVar(&cfg.RawANSI, "raw-ansi", cfg.RawANSI, "pass through raw ANSI SGR color sequences")
 	fs.BoolVar(&cfg.Mouse, "mouse", cfg.Mouse, "enable SGR mouse click/scroll")
@@ -231,10 +231,11 @@ Flags:
   --from-source      With --upgrade, build from pinned release tag via go install
   --require-attestation  With --upgrade, fail if provenance attestation is unavailable
   -n, --line-numbers Show line numbers (default true; -N to hide)
-  -w, --wrap         Soft-wrap long lines
+  -w, --wrap         Word-wrap long lines
   -R, --raw-ansi     Pass through ANSI SGR color sequences
   --mouse            Enable SGR mouse click/scroll
   --mask-secrets     Mask secret values in .env / properties files
+  --csv-table        Open CSV/TSV files as aligned Unicode tables (default true)
   --theme NAME       Color theme: dark (default) or light
   --tabsize N        Tab width 1-16 (default 4)
   --no-color         Disable colors (also respects NO_COLOR)
@@ -244,6 +245,7 @@ Flags:
 
 Environment (12-factor):
   NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
-  FILELENS_LINE_NUMBERS, FILELENS_WRAP
+  FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
+  FILELENS_CSV_TABLE, FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

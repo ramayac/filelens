@@ -17,6 +17,7 @@ import (
 	"github.com/ramayac/filelens/internal/config"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/nav"
 	pdf "github.com/ramayac/filelens/internal/pdf/gopdf"
 	"github.com/ramayac/filelens/internal/term"
 )
@@ -273,21 +274,10 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 	return os.ReadFile(outPNG)
 }
 
-// VisualAction indicates why RunVisual exited.
-type VisualAction uint8
-
-const (
-	VisualQuit VisualAction = iota
-	VisualSwitchToText
-	VisualPrevSibling
-	VisualNextSibling
-	VisualParentDir
-)
-
 // RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
-func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) (VisualAction, error) {
+func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) (nav.BrowseAction, error) {
 	if doc.NumPages <= 0 {
-		return VisualSwitchToText, nil
+		return nav.BrowseSwitchToText, nil
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	proto := imageview.DetectProtocol()
@@ -357,7 +347,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 	}
 
 	if err := render(); err != nil {
-		return VisualSwitchToText, err
+		return nav.BrowseSwitchToText, err
 	}
 
 	keyCh := tty.Keys()
@@ -366,15 +356,15 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return VisualQuit, err
+				return nav.BrowseQuit, err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return VisualQuit, nil
+				return nav.BrowseQuit, nil
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
-				return VisualQuit, nil
+				return nav.BrowseQuit, nil
 			case term.KeyPgDn, term.KeyDown:
 				if curPage < doc.NumPages {
 					curPage++
@@ -385,28 +375,28 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				}
 			case term.KeyLeft:
 				if cfg.Browse {
-					return VisualPrevSibling, nil
+					return nav.BrowsePrevSibling, nil
 				}
 			case term.KeyRight:
 				if cfg.Browse {
-					return VisualNextSibling, nil
+					return nav.BrowseNextSibling, nil
 				}
 			case term.KeyHome:
 				if cfg.Browse {
-					return VisualParentDir, nil
+					return nav.BrowseParentDir, nil
 				}
-				return VisualQuit, nil
+				return nav.BrowseQuit, nil
 			case term.KeyRune:
 				switch ev.Rune {
 				case 'q':
-					return VisualQuit, nil
+					return nav.BrowseQuit, nil
 				case 'v':
-					return VisualSwitchToText, nil
+					return nav.BrowseSwitchToText, nil
 				case 'z':
 					scaleMode = (scaleMode + 1) % 3
 				case 'u':
 					if cfg.Browse {
-						return VisualParentDir, nil
+						return nav.BrowseParentDir, nil
 					}
 				case 'n', ' ', 'j':
 					if curPage < doc.NumPages {
@@ -423,7 +413,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				}
 			}
 			if err := render(); err != nil {
-				return VisualQuit, err
+				return nav.BrowseQuit, err
 			}
 		}
 	}

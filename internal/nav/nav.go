@@ -11,6 +11,17 @@ import (
 	"github.com/ramayac/filelens/internal/lang"
 )
 
+// BrowseAction describes how an interactive viewer (image, audio, archive, PDF visual) exited.
+type BrowseAction uint8
+
+const (
+	BrowseQuit BrowseAction = iota
+	BrowsePrevSibling
+	BrowseNextSibling
+	BrowseParentDir
+	BrowseSwitchToText
+)
+
 // Frame records a navigation position on the history stack.
 type Frame struct {
 	Path    string

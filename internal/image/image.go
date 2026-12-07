@@ -15,6 +15,7 @@ import (
 
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/term"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -180,16 +181,6 @@ func EncodeKittyMode(img image.Image, cols, rows int, mode ScaleMode) (string, e
 	return out.String(), nil
 }
 
-// NavAction indicates why the image viewer exited (supports Browse Mode).
-type NavAction uint8
-
-const (
-	NavQuit NavAction = iota
-	NavPrevSibling
-	NavNextSibling
-	NavParentDir
-)
-
 // MaxImagePixels caps decoded image pixel count (100 MP ≈ 400 MiB RGBA)
 // to defend against image decompression bombs.
 const MaxImagePixels int64 = 100_000_000
@@ -212,10 +203,10 @@ func DecodeSafe(data []byte) (image.Image, string, error) {
 }
 
 // Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) (NavAction, error) {
+func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) (nav.BrowseAction, error) {
 	img, format, err := DecodeSafe(data)
 	if err != nil {
-		return NavQuit, fmt.Errorf("decode image: %w", err)
+		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
@@ -295,7 +286,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	}
 
 	if err := render(); err != nil {
-		return NavQuit, err
+		return nav.BrowseQuit, err
 	}
 	keyCh := tty.Keys()
 	resizeCh := tty.ResizeCh()
@@ -303,37 +294,37 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return NavQuit, err
+				return nav.BrowseQuit, err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return NavQuit, nil
+				return nav.BrowseQuit, nil
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
-				return NavQuit, nil
+				return nav.BrowseQuit, nil
 			case term.KeyLeft:
 				if cfg.Browse {
-					return NavPrevSibling, nil
+					return nav.BrowsePrevSibling, nil
 				}
 			case term.KeyRight:
 				if cfg.Browse {
-					return NavNextSibling, nil
+					return nav.BrowseNextSibling, nil
 				}
 			case term.KeyUp, term.KeyHome:
 				if cfg.Browse {
-					return NavParentDir, nil
+					return nav.BrowseParentDir, nil
 				}
 				if ev.Kind == term.KeyHome {
-					return NavQuit, nil
+					return nav.BrowseQuit, nil
 				}
 			case term.KeyRune:
 				switch ev.Rune {
 				case 'q':
-					return NavQuit, nil
+					return nav.BrowseQuit, nil
 				case 'u':
 					if cfg.Browse {
-						return NavParentDir, nil
+						return nav.BrowseParentDir, nil
 					}
 				case 'm', 'i':
 					showMeta = !showMeta
@@ -349,7 +340,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				}
 			}
 			if err := render(); err != nil {
-				return NavQuit, err
+				return nav.BrowseQuit, err
 			}
 		}
 	}

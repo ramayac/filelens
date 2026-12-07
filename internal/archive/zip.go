@@ -13,6 +13,7 @@ import (
 
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/term"
 )
 
@@ -186,19 +187,9 @@ func (s sortMode) String() string {
 	}
 }
 
-// NavAction describes how the archive inspector exited.
-type NavAction int
-
-const (
-	NavQuit NavAction = iota
-	NavPrevSibling
-	NavNextSibling
-	NavParentDir
-)
-
 // Run starts the interactive read-only zip/ISO inspector TUI.
 // Pressing Enter on a file invokes onOpen(entryName, entryBytes).
-func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) (NavAction, error) {
+func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 	selected := 0
 	top := 0
@@ -331,7 +322,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 	}
 
 	if err := render(); err != nil {
-		return NavQuit, err
+		return nav.BrowseQuit, err
 	}
 
 	keyCh := tty.Keys()
@@ -341,12 +332,12 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return NavQuit, err
+				return nav.BrowseQuit, err
 			}
 			continue
 		case k, ok := <-keyCh:
 			if !ok {
-				return NavQuit, nil
+				return nav.BrowseQuit, nil
 			}
 			ev = k
 		}
@@ -368,26 +359,26 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 				selected, top = 0, 0
 			}
 			if err := render(); err != nil {
-				return NavQuit, err
+				return nav.BrowseQuit, err
 			}
 			continue
 		}
 
 		switch ev.Kind {
 		case term.KeyCtrlC, term.KeyEsc:
-			return NavQuit, nil
+			return nav.BrowseQuit, nil
 		case term.KeyHome:
 			if cfg.Browse {
-				return NavParentDir, nil
+				return nav.BrowseParentDir, nil
 			}
-			return NavQuit, nil
+			return nav.BrowseQuit, nil
 		case term.KeyLeft:
 			if cfg.Browse {
-				return NavPrevSibling, nil
+				return nav.BrowsePrevSibling, nil
 			}
 		case term.KeyRight:
 			if cfg.Browse {
-				return NavNextSibling, nil
+				return nav.BrowseNextSibling, nil
 			}
 		case term.KeyUp, term.KeyMouseWheelUp:
 			if selected > 0 {
@@ -416,10 +407,10 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		case term.KeyRune:
 			switch ev.Rune {
 			case 'q':
-				return NavQuit, nil
+				return nav.BrowseQuit, nil
 			case 'u':
 				if cfg.Browse {
-					return NavParentDir, nil
+					return nav.BrowseParentDir, nil
 				}
 			case 'j':
 				if selected < len(view)-1 {
@@ -441,7 +432,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			}
 		}
 		if err := render(); err != nil {
-			return NavQuit, err
+			return nav.BrowseQuit, err
 		}
 	}
 }

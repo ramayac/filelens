@@ -14,6 +14,7 @@ import (
 	"github.com/ramayac/filelens/internal/config"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/term"
 )
 
@@ -365,7 +366,7 @@ func setIfEmpty(m map[string]string, k, v string) {
 }
 
 // Run displays an interactive audio card with embedded cover art (if present), tags, and stream specs.
-func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, error) {
+func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 
 	var coverImg image.Image
@@ -452,7 +453,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, err
 	}
 
 	if err := render(); err != nil {
-		return imageview.NavQuit, err
+		return nav.BrowseQuit, err
 	}
 	keyCh := tty.Keys()
 	resizeCh := tty.ResizeCh()
@@ -460,36 +461,36 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (imageview.NavAction, err
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return imageview.NavQuit, err
+				return nav.BrowseQuit, err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return imageview.NavQuit, nil
+				return nav.BrowseQuit, nil
 			}
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc:
-				return imageview.NavQuit, nil
+				return nav.BrowseQuit, nil
 			case term.KeyLeft:
 				if cfg.Browse {
-					return imageview.NavPrevSibling, nil
+					return nav.BrowsePrevSibling, nil
 				}
 			case term.KeyRight:
 				if cfg.Browse {
-					return imageview.NavNextSibling, nil
+					return nav.BrowseNextSibling, nil
 				}
 			case term.KeyUp, term.KeyHome:
 				if cfg.Browse {
-					return imageview.NavParentDir, nil
+					return nav.BrowseParentDir, nil
 				}
 				if ev.Kind == term.KeyHome {
-					return imageview.NavQuit, nil
+					return nav.BrowseQuit, nil
 				}
 			case term.KeyRune:
 				if ev.Rune == 'q' {
-					return imageview.NavQuit, nil
+					return nav.BrowseQuit, nil
 				}
 				if ev.Rune == 'u' && cfg.Browse {
-					return imageview.NavParentDir, nil
+					return nav.BrowseParentDir, nil
 				}
 			}
 		}

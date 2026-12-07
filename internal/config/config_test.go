@@ -91,6 +91,24 @@ func TestParseValidationErrors(t *testing.T) {
 	}
 }
 
+func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
+	u := UsageText("v0.3.0")
+	for _, want := range []string{
+		"--meta", "--json", "--cat", "--lines", "--browse",
+		"--upgrade", "--from-source", "--require-attestation",
+		"--line-numbers", "--wrap", "--raw-ansi", "--mouse",
+		"--mask-secrets", "--csv-table", "--theme", "--tabsize",
+		"--no-color", "--debug", "--version", "--help",
+		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
+		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
+		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MEM_LIMIT",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("UsageText missing %q (help text drifted from config)", want)
+		}
+	}
+}
+
 // FuzzParseArgs fuzzes CLI arguments and FILELENS_* environment variables to ensure Parse never panics.
 func FuzzParseArgs(f *testing.F) {
 	f.Add("-m --json file.go", "dark", "4", "1")

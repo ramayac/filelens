@@ -6,3 +6,4 @@ docs/filelens.1.gz
 *.out
 *.test
 .wiki-engine/
+/tmp/
