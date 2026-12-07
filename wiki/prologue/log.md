@@ -8,6 +8,11 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Add draft plan for folder graph JSON output
+
+- Added `wiki/architectures/folder-graph-json.md` (`lifecycle: planned`, `status: draft`) detailing one-shot directory graph JSON output (`--graph`), bounded `--peek`, `-m` metadata enrichment, safety limits, and open questions for review.
+- Registered the draft page in `wiki/index.md`.
+
 ## [2026-12-07] ingest | Document large-directory/large-file scaling optimizations and stress benchmarks
 
 - Updated `wiki/architectures/pager-and-buffer.md` with sparse `64`-line stride indexing (> `64 MiB`), instant-open `4 MiB` prefix + cancellable background `mmap` indexer, and bounded `lang.Cache.StateAt` (`50,000`-line cap).

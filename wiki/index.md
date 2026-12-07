@@ -30,6 +30,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [architectures/inspectors-and-navigation.md](architectures/inspectors-and-navigation.md) | Read-only ZIP/ISO/image/audio/torrent inspectors, metadata mode, link history, and Browse Mode.
 - [architectures/supported-files.md](architectures/supported-files.md) | Complete reference of text, code, book, media, archive, and binary formats.
 - [architectures/security-and-self-upgrade.md](architectures/security-and-self-upgrade.md) | DoS protections, 12-factor config, and fail-closed self-upgrade flow.
+- [architectures/folder-graph-json.md](architectures/folder-graph-json.md) | Draft plan for one-shot directory graph JSON output with metadata and peeks for AI agents.
 
 ## Decisions
 
