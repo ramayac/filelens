@@ -1,0 +1,58 @@
+# FileLens Keybindings
+
+Press `?` inside FileLens at any time to open the built-in keybinding overlay.
+
+## Pager & Scrolling
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k`, `↑` / `↓` | Scroll line down / up |
+| `Space` / `b`, `PgDn` / `PgUp` | Page down / up |
+| `g` / `G` | Jump to top / bottom (`G` enables live follow mode) |
+| `l` | Toggle line numbers |
+| `w` | Toggle word wrap (`[wrap]`) |
+| `y` | Copy current file path to clipboard (OSC 52) |
+| `?` | Open in-app keybinding help overlay |
+| `q` | Quit |
+
+## Search & Filter
+
+| Key | Action |
+| :--- | :--- |
+| `/` | Smartcase search (`[i/N]` match counter) |
+| `n` / `N` | Next / previous search match |
+| `f` | Filter visible lines by pattern |
+
+## Navigation & Browse Mode
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` / `Enter` | Cycle and follow links (Markdown, HTML, Go imports, M3U) |
+| `Home` / `Ctrl-O` / `[` | Go back to previous page or directory view |
+| `]` | Go forward in history |
+| `←` / `→` | Step to previous / next sibling file (in `-b` browse mode) |
+| `Home` / `u` | Return to parent directory browser (in `-b` browse mode) |
+
+## Directory Browser (`fl <dir>`)
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k`, `↑` / `↓` | Move selection down / up |
+| `Enter` | Open selected file or enter directory |
+| `/` | Filter entries by name |
+| `s` | Cycle sort order (name, size, modified time) |
+| `.` | Toggle hidden dotfiles |
+| `i` | Open quick metadata popup (`spot`) |
+| `y` | Copy selected path to clipboard (OSC 52) |
+
+## Format & Media Toggles
+
+| Key | Action |
+| :--- | :--- |
+| `p` | Toggle JSON pretty-print |
+| `t` | Toggle CSV/TSV Unicode table view |
+| `S` | Toggle `.env` secret masking |
+| `v` | Toggle visual view (Mermaid diagrams, PDF pages, EPUB cover art) |
+| `c` | Toggle CP437 decoding for `.nfo` files |
+| `m` | Toggle EXIF/PNG metadata in image viewer |
+| `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |

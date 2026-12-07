@@ -72,23 +72,7 @@ fl --upgrade                # Self-upgrade to the latest verified release
 
 ## Keybindings
 
-| Key | Action |
-| :--- | :--- |
-| `j` / `k`, `↑` / `↓` | Scroll line down / up |
-| `Space` / `b`, `PgDn` / `PgUp` | Page down / up |
-| `g` / `G` | Top / bottom (`G` enables live follow mode) |
-| `/` / `n` / `N` | Smartcase search (`[i/N]` match counter) / next / previous match |
-| `f` | Filter visible lines by pattern |
-| `?` | Open in-app keybinding help overlay |
-| `y` | Copy current or selected file path to clipboard (OSC 52) |
-| `i` | In directory browser: quick metadata popup (`spot`) |
-| `Tab` / `Enter` | Cycle and follow links (Markdown, HTML, Go imports, M3U) |
-| `Home` / `Ctrl-O` / `[` / `]` | Back to previous page or directory view / history forward |
-| `←` / `→`, `Home` / `u` | In `-b` browse mode: prev/next sibling file, return to parent dir |
-| `l` / `w` | Toggle line numbers / word wrap (`[wrap]`) |
-| `p` / `t` / `S` / `v` / `c` | Format toggles (JSON pretty, CSV table, `.env` mask, Mermaid/PDF/EPUB visual, NFO CP437) |
-| `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |
-| `q` | Quit |
+Press `?` inside FileLens for the built-in help overlay, or see [Keybindings](docs/KEYBINDINGS.md) for the full list.
 
 ## Configuration
 
