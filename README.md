@@ -72,7 +72,7 @@ fl --upgrade                # Self-upgrade to the latest verified release
 
 ## Keybindings
 
-Press `?` inside FileLens for the built-in help overlay, or see [Keybindings](docs/KEYBINDINGS.md) for the full list.
+Press `?` inside FileLens for the built-in help overlay, or see [Keybindings](wiki/operations/keybindings.md) for the full list.
 
 ## Configuration
 

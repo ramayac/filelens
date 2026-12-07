@@ -1,3 +1,21 @@
+---
+id: keybindings
+title: Keybindings Reference
+type: concept
+lifecycle: current
+description: "Interactive keybindings for the pager, search, directory browser, browse mode, and format toggles."
+sources:
+  - file: internal/pager/pager.go
+  - file: internal/fsnav/fsnav.go
+  - file: internal/term/overlay.go
+tags:
+  - navigation
+  - ui
+  - reference
+related:
+  - pager-and-buffer
+  - inspectors-and-navigation
+---
 # FileLens Keybindings
 
 Press `?` inside FileLens at any time to open the built-in keybinding overlay.

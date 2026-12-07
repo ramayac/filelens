@@ -51,13 +51,13 @@ pgo: ## Capture default.pgo CPU profile from benchmarks
 	go test -cpuprofile=cmd/filelens/default.pgo -bench=. ./internal/lang/all
 
 man: ## Compress man page for packaging
-	gzip -kf docs/filelens.1
+	gzip -kf man/filelens.1
 
 install: build man ## Install filelens, fl symlink, and man page to $(PREFIX)
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(MANDIR)"
 	install -m755 $(BINARY) "$(DESTDIR)$(PREFIX)/bin/$(BINARY)"
 	ln -sf $(BINARY) "$(DESTDIR)$(PREFIX)/bin/$(SHORTCUT)"
-	install -m644 docs/filelens.1.gz "$(DESTDIR)$(MANDIR)/filelens.1.gz"
+	install -m644 man/filelens.1.gz "$(DESTDIR)$(MANDIR)/filelens.1.gz"
 
 clean: ## Remove built binaries and temporary artifacts
-	rm -f $(BINARY) $(SHORTCUT) docs/filelens.1.gz
+	rm -f $(BINARY) $(SHORTCUT) man/filelens.1.gz

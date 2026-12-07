@@ -45,7 +45,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 
 - `filelens` and `fl` symlink (built by `make build`, ignored by git).
 - `dist/` (release archives and `checksums.txt`, created by GoReleaser).
-- `docs/filelens.1.gz` (compressed man page, created by `make man`).
+- `man/filelens.1.gz` (compressed man page, created by `make man`).
 
 ## Build and Run Path
 

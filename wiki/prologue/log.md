@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Move keybindings into wiki and remove docs/ directory
+
+- Moved `docs/KEYBINDINGS.md` to `wiki/operations/keybindings.md` and registered it in `wiki/index.md` and `README.md`.
+- Moved `docs/filelens.1` to `man/filelens.1` and updated `Makefile`, `.goreleaser.yaml`, `.gitignore`, and `wiki/prologue/repo-map.md`.
+- Removed the `docs/` directory.
+
 ## [2026-12-07] ingest | Add draft plan for folder graph JSON output
 
 - Added `wiki/architectures/folder-graph-json.md` (`lifecycle: planned`, `status: draft`) detailing one-shot directory graph JSON output (`--graph`), bounded `--peek`, `-m` metadata enrichment, safety limits, and open questions for review.

@@ -138,7 +138,7 @@ The output is a single JSON object with a recursive root `node` and an optional 
    - Depth cap, node cap, and peek byte cap (`truncated: true`).
    - Binary file skip during `--peek` and `-m` metadata enrichment.
    - Stress test on a large directory tree (`10,000` files).
-5. Update `docs/filelens.1`, `README.md`, and promote this wiki page from `lifecycle: planned` (`status: draft`) to `lifecycle: current`.
+5. Update `man/filelens.1`, `README.md`, and promote this wiki page from `lifecycle: planned` (`status: draft`) to `lifecycle: current`.
 
 ## Open Questions for Review
 

@@ -22,6 +22,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [operations/lint.md](operations/lint.md) | How to health-check and repair wiki drift.
 - [operations/release-and-testing.md](operations/release-and-testing.md) | TDD bug-fix workflow, verification commands, and hardened release runbook.
 - [operations/install-and-upgrade.md](operations/install-and-upgrade.md) | Installation, optional PDF tools, clipboard copying, self-upgrade, and hardening checklist.
+- [operations/keybindings.md](operations/keybindings.md) | Interactive keybindings for pager, search, directory browser, browse mode, and format toggles.
 
 ## Architectures
 
