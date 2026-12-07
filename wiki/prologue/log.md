@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Add Shell, YAML, Python, TS/JS/p5.js, Java, Processing, CSS, Nix, and RPM Spec lexers
+
+- Added compact table-driven language pack in `internal/lang/code/` and registered all 10 new languages in `internal/lang/all/all.go`.
+- Updated `wiki/architectures/supported-files.md` and `README.md`.
+- Added centralized custom themes roadmap to `wiki/prologue/plans-and-safeguards.md`.
+
 ## [2026-12-07] ingest | Document Yazi-inspired UI/UX polish (help overlay, OSC 52 copy, spot popup, colors)
 
 - Added shared `internal/term/overlay.go` (`RenderOverlay`, `CopyOSC52`, `ShortPath`, `ColorPerm`, `HighlightSubstring`).

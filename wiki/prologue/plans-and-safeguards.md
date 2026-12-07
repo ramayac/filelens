@@ -33,6 +33,14 @@ FileLens enforces strict bounds to prevent infinite loops, high CPU usage, and m
 - **PDF lexer and interpreter loop guards (`internal/pdf/gopdf/`):** `buffer.reload()` marks `eof = true` on any zero-byte read error, and `Interpret` stops after `2,000,000` tokens (`maxInterpretTokens`).
 - **Archive, stream, and book caps:** `64 MiB` for `.gz` and FIFO reads, `100,000` entries for directories and archives, `32 MiB` for zip entry previews and EPUB text, `500` chapters for EPUBs, `500` pages for PDF text, and `1 MiB` for hex dumps.
 
+## Planned Feature: Centralized Custom Themes
+
+All syntax colors and bar styles already flow through `lang.Theme` in `internal/lang/lang.go` (`--theme dark|light` and `FILELENS_THEME`). To make theming easy to customize in a later release:
+
+1. **Extend `lang.Theme`** with centralized UI chrome slots (status bar accent pill, overlay border, directory permissions, file-type colors) so every view reads from one theme struct.
+2. **Add built-in palettes** (for example `catppuccin`, `tokyonight`, `nord`, `gruvbox`) selectable via `--theme` or `FILELENS_THEME`.
+3. **Optional user override file** (`$XDG_CONFIG_HOME/filelens/theme.conf` or `FILELENS_THEME_FILE`) parsed with a tiny zero-dependency `key = value` reader so users can override any token or UI color without rebuilding.
+
 ## Planned Feature: HEIC Image Reader
 
 `.heic` files use the ISO Base Media container (`ftyp` box) with H.265 (HEVC) tiles and EXIF metadata. To keep `CGO_ENABLED=0` static binaries small, two options are under consideration:

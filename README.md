@@ -5,7 +5,7 @@ A fast, tiny, strictly read-only terminal file viewer and inspector written in G
 ## Features
 
 - **Fast Pager**: Read-only `mmap` for large files (≥ 4 MiB), streaming stdin (`cmd | fl`), transparent `.gz`, non-blocking `G` live reload (`tail -f` with live keyboard), smartcase `/` search, `f` line filtering, word-boundary wrap (`w` / `[wrap]`), and grapheme-safe emoji/CJK rendering.
-- **Modular Syntax Highlighting**: `.go`, `.json`/`.jsonl` (`p` pretty-print), `.md` (`v` Unicode Mermaid diagrams), `.html`/`.xml`, `.csv`/`.tsv` (`t` table align), `Makefile`, `Dockerfile`/`.dockerignore`, `.env`/`.properties` (`S` mask secrets), `.m3u`/`.m3u8`, `.srt`, `.nfo` (`c` CP437 art decode), and `.let`/`.lrc` — see [Supported Files](wiki/architectures/supported-files.md) for the full table.
+- **Modular Syntax Highlighting**: `.go`, `.sh`/`.bash`/`.zsh`, `.yml`/`.yaml`, `.py`, `.ts`/`.tsx`/`.js`/`.jsx` (Node.js & p5.js), `.java`, `.pde` (Processing), `.css`/`.scss`/`.less`, `.nix`, `.spec`, `.json`/`.jsonl` (`p` pretty-print), `.md` (`v` Unicode Mermaid diagrams), `.html`/`.xml`, `.csv`/`.tsv` (`t` table align), `Makefile`, `Dockerfile`, `.env` (`S` mask secrets), `.m3u`, `.srt`, `.nfo` (`c` CP437), and `.let`/`.lrc` — see [Supported Files](wiki/architectures/supported-files.md) for the full table.
 - **Link & Browse Navigation**: Follow Markdown, HTML, M3U, and Go import links (`Tab` → `Enter`, `Home`/`Ctrl-O` back, `]` forward), or open Browse Mode (`-b` / `fl <dir>`) to step through sibling files with `←`/`→` and return to the parent directory with `Home` or `u`.
 - **Inspectors (Strictly Read-Only)**:
   - **Archives**: `.zip` and ISO 9660 (`.iso`) browsers with in-memory `Enter` drill-down.

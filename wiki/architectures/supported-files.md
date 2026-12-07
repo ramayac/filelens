@@ -28,6 +28,16 @@ FileLens (`fl`) is strictly **read-only** and auto-detects formats by filename, 
 | Format | Extensions / Filenames | Interactive Features and Toggles | Link Navigation (`Tab` → `Enter`) | `-m` Metadata |
 | :--- | :--- | :--- | :--- | :--- |
 | **Go** | `.go`, `go.mod` | Multiline `/* */` and `` ` `` highlighting | Local `go.mod` and `$GOROOT` imports | Language, lines, LF/CRLF |
+| **Shell** | `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish`, `.bashrc`, `.zshrc`, `.profile`, `#!/bin/sh` | Shebangs, `#` comments, `$VAR`/`${VAR}`, keywords, strings | — | Language, lines, LF/CRLF |
+| **YAML** | `.yml`, `.yaml` | Keys, `---`/`...` markers, `&`/`*` anchors, booleans, numbers, `#` comments | — | Language, lines, LF/CRLF |
+| **Python** | `.py`, `.pyi`, `.pyw`, `#!/usr/bin/env python3` | Multiline `"""`/`'''` strings, `@decorator`, keywords, types, `#` comments | — | Language, lines, LF/CRLF |
+| **TypeScript** | `.ts`, `.tsx`, `.mts`, `.cts`, `.spec.ts` | Multiline `/* */` and `` ` `` templates, `@decorator`, TS keywords and types | — | Language, lines, LF/CRLF |
+| **JavaScript / Node / p5.js** | `.js`, `.jsx`, `.mjs`, `.cjs`, `.spec.js`, `#!/usr/bin/env node` | Multiline `/* */` and `` ` `` templates, JS/Node keywords, p5.js sketch builtins | — | Language, lines, LF/CRLF |
+| **Java** | `.java` | Multiline `/* */` comments, `@Annotation`, Java keywords and standard types | — | Language, lines, LF/CRLF |
+| **Processing** | `.pde` | Processing sketch builtins (`setup`, `draw`, `size`, `PVector`, `color`) | — | Language, lines, LF/CRLF |
+| **CSS / SCSS / Less** | `.css`, `.scss`, `.less` | Multiline `/* */` comments, `@media`/`@import` directives, `#hex` colors, properties, `!important` | — | Language, lines, LF/CRLF |
+| **Nix** | `.nix` | Multiline `''...''` strings, `#` and `/* */` comments, `${...}`, Nix keywords and builtins | — | Language, lines, LF/CRLF |
+| **RPM Spec** | `.spec` | `%prep`/`%build`/`%files` directives, `%{macro}`, `Name:`/`Version:` headers, `#` comments | — | Language, lines, LF/CRLF |
 | **JSON / JSONL** | `.json`, `.jsonl`, `.ndjson` | `p` pretty-print toggle | — | Language, lines, LF/CRLF |
 | **Markdown** | `.md`, `.markdown`, `.mdx`, `.mmd`, `.mermaid` | `v` inline Unicode Mermaid diagrams (`flowchart`, `sequenceDiagram`) | Relative files, `#heading` anchors, inline image links | Language, lines, LF/CRLF |
 | **HTML / XML** | `.html`, `.htm`, `.xml`, `.svg`, `.xhtml` | Tag/attribute/entity and multiline `<!-- -->` highlighting | Relative `href` and `src` | Language, lines, LF/CRLF |

@@ -2,6 +2,7 @@ package all
 
 import (
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/lang/code"
 	"github.com/ramayac/filelens/internal/lang/csv"
 	"github.com/ramayac/filelens/internal/lang/dockerfile"
 	"github.com/ramayac/filelens/internal/lang/env"
@@ -18,7 +19,7 @@ import (
 
 // DefaultRegistry returns a Registry with all built-in modular language packages registered.
 func DefaultRegistry() *lang.Registry {
-	return lang.NewRegistry(
+	langs := []lang.Language{
 		golang.New(),
 		json.New(),
 		markdown.New(),
@@ -31,5 +32,7 @@ func DefaultRegistry() *lang.Registry {
 		srt.New(),
 		nfo.New(),
 		letlang.New(),
-	)
+	}
+	langs = append(langs, code.All()...)
+	return lang.NewRegistry(langs...)
 }
