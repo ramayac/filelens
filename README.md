@@ -1,4 +1,4 @@
-# FileLens (`fl`)
+# 🗃️🔍 FileLens (`fl`)
 
 A read-only terminal file viewer and inspector written in Go, built for 64-bit Linux and macOS.
 
