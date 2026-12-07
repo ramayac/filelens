@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-07] ingest | Document large-directory/large-file scaling optimizations and stress benchmarks
+
+- Updated `wiki/architectures/pager-and-buffer.md` with sparse `64`-line stride indexing (> `64 MiB`), instant-open `4 MiB` prefix + cancellable background `mmap` indexer, and bounded `lang.Cache.StateAt` (`50,000`-line cap).
+- Updated `wiki/architectures/inspectors-and-navigation.md` with zero-`stat` `Siblings()`, lazy per-row `stat` in `ListDir` (> `1,000` entries), and cached `lowerName`.
+- Updated `wiki/prologue/plans-and-safeguards.md` with scaling safeguards and verified stress/idle-CPU benchmarks (`20k` files, `66 MiB` instant open, `100 MiB` sparse throughput, `0%` idle CPU).
+
 ## [2026-12-07] ingest | Add --icons (auto/nerd/unicode/none), symlink targets, scrolloff, and icon decision record
 
 - Added `internal/term/icons.go` and `--icons` / `FILELENS_ICONS` config.

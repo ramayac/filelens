@@ -18,6 +18,7 @@ sources:
   - file: internal/meta/meta.go
   - file: internal/nav/nav.go
   - file: internal/fsnav/fsnav.go
+  - file: internal/fsnav/stress_test.go
 tags:
   - architecture
   - navigation
@@ -49,3 +50,4 @@ related:
 
 - **History Stack (`internal/nav/nav.go`)**: Stores `(Path, TopLine)` frames. `Tab` cycles visible links, `Enter` follows them, `Home` / `Ctrl-O` / `[` goes back, and `]` goes forward.
 - **Browse Mode (`internal/fsnav/fsnav.go`, `internal/nav/nav.go`)**: Enabled by `-b` / `--browse`, `FILELENS_BROWSE=1`, or opening a directory (`fl .`). All viewers (image, audio, archive, PDF visual) return a unified `nav.BrowseAction`. `←` and `→` step through regular-file siblings (wrapping around and skipping unsafe nodes). `Home` or `u` returns to the read-only directory browser (`/` filter with match highlights, `s` sort, `.` hidden dotfiles, `i` quick metadata spot popup, `y` OSC 52 path copy, `?` help overlay, colorized permissions, and `~` shortened header path) with the cursor kept on the last viewed file.
+- **Large-Directory Performance (`internal/fsnav/fsnav.go`)**: `Siblings()` uses `os.DirEntry.Type()` with zero `lstat` calls. `ListDir` skips eager per-entry `stat` when a directory has more than `1,000` entries and loads size, mode, and timestamp lazily for visible rows via `ensureStat()`. Bulk `stat` runs only when the user sorts by size or date. Each `Entry` caches `lowerName` for fast `/` filtering.

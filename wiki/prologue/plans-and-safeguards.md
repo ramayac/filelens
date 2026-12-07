@@ -6,10 +6,15 @@ lifecycle: current
 description: "Implemented CPU, RAM, pixel-bomb, and loop safeguards plus planned HEIC image reader design."
 sources:
   - file: internal/guard/guard.go
+  - file: internal/buffer/buffer.go
+  - file: internal/buffer/stress_test.go
+  - file: internal/fsnav/fsnav.go
+  - file: internal/fsnav/stress_test.go
   - file: internal/image/image.go
   - file: internal/pdf/pdf.go
   - file: internal/pdf/gopdf/ps.go
   - file: internal/epub/epub.go
+  - file: test/e2e/idle_cpu_test.go
 tags:
   - plans
   - security
@@ -32,6 +37,20 @@ FileLens enforces strict bounds to prevent infinite loops, high CPU usage, and m
 - **Subprocess timeouts (`internal/pdf/pdf.go`):** External tools (`pdfinfo`, `pdftotext`, `pdftoppm`, `mutool`) run with a 10-second `exec.CommandContext` timeout.
 - **PDF lexer and interpreter loop guards (`internal/pdf/gopdf/`):** `buffer.reload()` marks `eof = true` on any zero-byte read error, and `Interpret` stops after `2,000,000` tokens (`maxInterpretTokens`).
 - **Archive, stream, and book caps:** `64 MiB` for `.gz` and FIFO reads, `100,000` entries for directories and archives, `32 MiB` for zip entry previews and EPUB text, `500` chapters for EPUBs, `500` pages for PDF text, and `1 MiB` for hex dumps.
+- **Sparse line index and instant open (`internal/buffer/buffer.go`):** Files above `64 MiB` use a `64`-line stride index (`64x` less RAM). `mmap` files index the first `4 MiB` synchronously and finish the rest in a cancellable background goroutine.
+- **Bounded cold syntax jumps (`internal/lang/lang.go`):** `Cache.StateAt` caps cold scans at `50,000` lines and falls back to `targetLine - 512`.
+- **Lazy directory `stat` (`internal/fsnav/fsnav.go`):** `Siblings()` makes zero `stat` calls, and `ListDir` defers `stat` on directories with more than `1,000` entries until rows render.
+
+## Verified Stress Benchmarks and Idle CPU
+
+| Scenario | Test / Benchmark | Measured Result |
+| --- | --- | --- |
+| 20,000 files in one directory (`ListDir`) | `internal/fsnav/stress_test.go` | `17.7 ms` (lazy `stat`) |
+| 20,000 files sibling step (`StepSibling`) | `internal/fsnav/stress_test.go` | `16.5 ms` (zero `stat`) |
+| 50,000 lines sparse vs. dense parity | `internal/buffer/stress_test.go` | `6 KB` vs. `390 KB` (`64x` smaller), exact byte match |
+| 66 MiB file (`1,081,344` lines) open | `internal/buffer/stress_test.go` | `0.82 ms` instant open, `21.6 ms` full background index, `132 KB` index |
+| 100 MiB sparse index throughput | `BenchmarkSparseIndex100MB` | `4,445 MB/s` (`23.0 ms`), `881 KB` allocated (`22 allocs/op`) |
+| Idle pager CPU after render | `test/e2e/idle_cpu_test.go` | `0` CPU ticks (`0%` CPU) over `1 s` idle window |
 
 ## Planned Feature: Centralized Custom Themes
 
