@@ -3,6 +3,8 @@ package pager
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -401,5 +403,66 @@ func TestHelpOverlayYankAndSearchCounter(t *testing.T) {
 	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'y'}, 10)
 	if !strings.HasPrefix(clip.String(), "\x1b]52;c;") || !strings.Contains(p.statusMsg, "copied path: demo.go") {
 		t.Errorf("expected OSC52 copy and statusMsg, got clip=%q msg=%q", clip.String(), p.statusMsg)
+	}
+}
+
+func TestPagerRefreshAndDeletedAncestor(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "a", "b", "c", "d", "e")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	filePath := filepath.Join(deep, "notes.txt")
+	var initial strings.Builder
+	for i := 1; i <= 20; i++ {
+		initial.WriteString("line\n")
+	}
+	if err := os.WriteFile(filePath, []byte(initial.String()), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	buf, err := buffer.OpenFile(filePath)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer buf.Close()
+
+	cfg := config.Default()
+	cfg.NoColor = true
+	p := New(buf, lang.Plain{}, cfg, Options{StartLine: 15})
+
+	// 1. Modify & shrink file on disk, press 'r' -> reloads and clamps topLine.
+	if err := os.WriteFile(filePath, []byte("updated 1\nupdated 2\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile updated: %v", err)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'r'}, 10)
+	if p.statusMsg != "reloaded" {
+		t.Errorf("expected reloaded status, got %q", p.statusMsg)
+	}
+	if p.topLine != 0 {
+		t.Errorf("expected topLine clamped to 0 after shrink, got %d", p.topLine)
+	}
+	if got := string(p.origBuf.Line(0)); got != "updated 1" {
+		t.Errorf("expected reloaded line 0 = %q, got %q", "updated 1", got)
+	}
+
+	// 2. Delete top ancestor 5 levels up ("a"), press 'r' -> keeps cached copy and warns.
+	if err := os.RemoveAll(filepath.Join(root, "a")); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'r'}, 10)
+	if !strings.Contains(p.statusMsg, "file deleted on disk") {
+		t.Errorf("expected deleted warning, got %q", p.statusMsg)
+	}
+	if got := string(p.origBuf.Line(0)); got != "updated 1" {
+		t.Errorf("expected cached copy preserved, got %q", got)
+	}
+
+	// 3. In-memory buffer refuses reload cleanly.
+	memBuf := buffer.FromBytes("stdin", []byte("hello\n"))
+	pMem := New(memBuf, lang.Plain{}, cfg, Options{})
+	pMem.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'r'}, 10)
+	if pMem.statusMsg != "cannot reload in-memory buffer" {
+		t.Errorf("expected in-memory message, got %q", pMem.statusMsg)
 	}
 }

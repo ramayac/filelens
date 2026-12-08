@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-08] ingest | Add manual refresh (r) and deleted-ancestor recovery
+
+- Added `r` reload in `internal/pager/pager.go` (reloads from disk, clamps `topLine`, keeps cached copy with warning if file/ancestor is deleted).
+- Added `r` refresh and `NearestExistingDir` in `internal/fsnav/fsnav.go` and `cmd/filelens/interactive.go` so deleting a directory or an ancestor 5+ levels up walks cleanly to the nearest existing folder.
+- Updated `wiki/operations/keybindings.md` and `?` help overlays.
+
 ## [2026-12-07] ingest | Move keybindings into wiki and remove docs/ directory
 
 - Moved `docs/KEYBINDINGS.md` to `wiki/operations/keybindings.md` and registered it in `wiki/index.md` and `README.md`.

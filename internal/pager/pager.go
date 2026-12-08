@@ -2,6 +2,7 @@ package pager
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -425,20 +426,9 @@ func (p *Pager) Run(tty *term.TTY) (Result, error) {
 			}
 
 		case <-reloadCh:
-			if err := p.origBuf.Reload(); err == nil {
-				p.cache.Reset(p.lang)
-				if p.transformed {
-					p.applyTransform()
-				}
-				if p.filterQuery != "" {
-					p.rebuildFilter()
-				}
-				if p.follow {
-					p.goBottom(h - 1)
-				}
-				w, h = tty.Size()
-				_ = p.RenderFrame(tty.Out(), w, h)
-			}
+			p.reloadFromDisk(h - 1)
+			w, h = tty.Size()
+			_ = p.RenderFrame(tty.Out(), w, h)
 
 		case <-asyncCh:
 			if p.follow {
@@ -592,6 +582,8 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.cfg.LineNumbers = !p.cfg.LineNumbers
 		case 'w':
 			p.cfg.Wrap = !p.cfg.Wrap
+		case 'r':
+			p.reloadFromDisk(bodyH)
 		case '/':
 			p.mode = modeSearch
 			p.promptBuf = ""
@@ -751,6 +743,7 @@ func pagerHelpLines(p *Pager) []string {
 		"/  n / N         Smartcase search / next / prev",
 		"f                Filter visible lines",
 		"l / w            Toggle line numbers / word wrap",
+		"r                Reload file from disk",
 		"y                Copy file path (OSC 52)",
 		"Tab / Enter      Focus and follow link",
 		"Home / Ctrl-O    Back or open parent folder",
@@ -791,6 +784,34 @@ func (p *Pager) goBottom(bodyH int) {
 	} else {
 		p.topLine = 0
 	}
+}
+
+func (p *Pager) reloadFromDisk(bodyH int) {
+	if p.origBuf.Path() == "" {
+		p.statusMsg = "cannot reload in-memory buffer"
+		return
+	}
+	if err := p.origBuf.Reload(); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			p.statusMsg = "file deleted on disk (showing cached copy)"
+		} else {
+			p.statusMsg = "reload failed: " + err.Error()
+		}
+		return
+	}
+	p.cache.Reset(p.lang)
+	if p.transformed {
+		p.applyTransform()
+	}
+	if p.filterQuery != "" {
+		p.rebuildFilter()
+	}
+	if p.follow {
+		p.goBottom(bodyH)
+	} else {
+		p.clampTop(bodyH)
+	}
+	p.statusMsg = "reloaded"
 }
 
 func (p *Pager) clampTop(bodyH int) {
@@ -845,13 +866,13 @@ func startWatcher(path string) (<-chan struct{}, func()) {
 					}
 					_ = watcher.Add(absPath)
 				} else if ev.Op&(fsnotify.Rename|fsnotify.Remove) != 0 {
-					// Re-arm on atomic editor replace (vim/etc.)
+					// Re-arm on atomic editor replace (vim/etc.), or notify pager if deleted.
 					if _, err := os.Stat(absPath); err == nil {
 						_ = watcher.Add(absPath)
-						select {
-						case ch <- struct{}{}:
-						default:
-						}
+					}
+					select {
+					case ch <- struct{}{}:
+					default:
 					}
 				}
 			case _, ok := <-watcher.Errors:

@@ -1,6 +1,7 @@
 package fsnav
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -175,6 +176,27 @@ func StepSibling(filePath string, delta int, showHidden bool) (nextPath string, 
 	}
 	nextIdx := (idx + delta + len(sibs)) % len(sibs)
 	return sibs[nextIdx], nextIdx + 1, len(sibs), true
+}
+
+// NearestExistingDir walks upward from dir until it finds an existing
+// directory. It returns walked=true when dir itself did not exist and an
+// ancestor was selected instead.
+func NearestExistingDir(dir string) (existing string, walked bool, err error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false, err
+	}
+	cur := abs
+	for {
+		if fi, statErr := os.Stat(cur); statErr == nil && fi.IsDir() {
+			return cur, cur != abs, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", true, os.ErrNotExist
+		}
+		cur = parent
+	}
 }
 
 // SiblingBadge returns "[pos/total]" for status bar display, or "" if unavailable.
@@ -457,6 +479,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 				"/                Filter entries by name",
 				"s                Cycle sort (name, size, date)",
 				".                Toggle hidden dotfiles",
+				"r                Refresh directory",
 				"g / G            Jump to top / bottom",
 				"q / Esc          Quit",
 			}, "Press ?, Esc, or q to close", cfg.NoColor)
@@ -520,15 +543,59 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			continue
 		}
 
+		refreshDir := func(preserveFilter bool) {
+			var curName string
+			if selected >= 0 && selected < len(view) {
+				curName = view[selected].Name
+			}
+			entries, trunc, err := ListDir(curDir, showHidden)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if anc, _, aerr := NearestExistingDir(curDir); aerr == nil {
+						curDir = anc
+						if lerr := loadDir(""); lerr == nil {
+							view = applyView()
+							statusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
+							return
+						}
+					}
+				}
+				statusMsg = "refresh failed: " + err.Error()
+				return
+			}
+			allEntries = entries
+			truncated = trunc
+			if !preserveFilter {
+				filter = ""
+			}
+			pendingSelect = curName
+			view = applyView()
+			if selected >= len(view) {
+				selected = max(len(view)-1, 0)
+			}
+			statusMsg = "refreshed"
+		}
+
 		goParent := func() {
 			parent := filepath.Dir(curDir)
 			if parent != curDir {
 				childName := filepath.Base(curDir)
-				curDir = parent
-				if err := loadDir(childName); err != nil {
-					statusMsg = err.Error()
+				if anc, walked, err := NearestExistingDir(parent); err == nil {
+					curDir = anc
+					sel := childName
+					if walked {
+						sel = ""
+					}
+					if err := loadDir(sel); err != nil {
+						statusMsg = err.Error()
+					} else {
+						view = applyView()
+						if walked {
+							statusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
+						}
+					}
 				} else {
-					view = applyView()
+					statusMsg = err.Error()
 				}
 			}
 		}
@@ -539,11 +606,31 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			}
 			e := view[selected]
 			if e.IsDir {
+				prevDir := curDir
 				curDir = e.Path
 				if err := loadDir(""); err != nil {
-					statusMsg = err.Error()
+					curDir = prevDir
+					if errors.Is(err, os.ErrNotExist) {
+						refreshDir(true)
+						if statusMsg == "refreshed" {
+							statusMsg = "folder deleted — refreshed"
+						}
+					} else {
+						statusMsg = err.Error()
+					}
 				} else {
 					view = applyView()
+				}
+				return DirResult{}, false
+			}
+			if _, err := os.Stat(e.Path); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					refreshDir(true)
+					if statusMsg == "refreshed" {
+						statusMsg = "file deleted — refreshed"
+					}
+				} else {
+					statusMsg = err.Error()
 				}
 				return DirResult{}, false
 			}
@@ -629,6 +716,8 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 				if err := loadDir(""); err == nil {
 					view = applyView()
 				}
+			case 'r':
+				refreshDir(true)
 			}
 		}
 		if err := render(); err != nil {

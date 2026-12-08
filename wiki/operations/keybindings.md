@@ -29,6 +29,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `g` / `G` | Jump to top / bottom (`G` enables live follow mode) |
 | `l` | Toggle line numbers |
 | `w` | Toggle word wrap (`[wrap]`) |
+| `r` | Reload file from disk (keeps cached copy if deleted) |
 | `y` | Copy current file path to clipboard (OSC 52) |
 | `?` | Open in-app keybinding help overlay |
 | `q` | Quit |
@@ -60,6 +61,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `/` | Filter entries by name |
 | `s` | Cycle sort order (name, size, modified time) |
 | `.` | Toggle hidden dotfiles |
+| `r` | Refresh directory (walks up to nearest existing ancestor if deleted) |
 | `i` | Open quick metadata popup (`spot`) |
 | `y` | Copy selected path to clipboard (OSC 52) |
 

@@ -319,7 +319,11 @@ func handleBrowseAction(curPath *string, startLine *int, anchor *string, act nav
 		}
 	case nav.BrowseParentDir:
 		if abs, err := filepath.Abs(*curPath); err == nil {
-			*curPath, *startLine, *anchor = filepath.Dir(abs), 0, ""
+			target := filepath.Dir(abs)
+			if anc, _, aerr := fsnav.NearestExistingDir(target); aerr == nil {
+				target = anc
+			}
+			*curPath, *startLine, *anchor = target, 0, ""
 			return true
 		}
 	}

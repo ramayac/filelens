@@ -52,3 +52,27 @@ func TestClampScrolloff(t *testing.T) {
 		t.Errorf("scrolloff up: got %d, want 8", got)
 	}
 }
+
+func TestNearestExistingDir5LevelsDeep(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "a", "b", "c", "d", "e", "f")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	// Existing directory returns itself with walked=false.
+	got, walked, err := NearestExistingDir(deep)
+	if err != nil || walked || got != deep {
+		t.Fatalf("existing dir: got=(%q, walked=%v, err=%v), want (%q, false, nil)", got, walked, err, deep)
+	}
+
+	// Delete ancestor 5 levels up ("a/b") while pointing at "a/b/c/d/e/f".
+	if err := os.RemoveAll(filepath.Join(root, "a", "b")); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	wantAncestor := filepath.Join(root, "a")
+	got, walked, err = NearestExistingDir(deep)
+	if err != nil || !walked || got != wantAncestor {
+		t.Fatalf("5-level deleted ancestor: got=(%q, walked=%v, err=%v), want (%q, true, nil)", got, walked, err, wantAncestor)
+	}
+}
