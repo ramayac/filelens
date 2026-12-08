@@ -422,12 +422,13 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 						}
 					}
 				}
+				permStr := formatModePOSIX(e.Mode)
 				var line string
 				if cfg.NoColor || idx == selected {
 					line = fmt.Sprintf("%s%-10s  %8s  %-16s  %s%s%s",
-						marker, e.Mode.String(), sizeStr, e.ModTime.Format("2006-01-02 15:04"), icon, name, symSuffix)
+						marker, permStr, sizeStr, e.ModTime.Format("2006-01-02 15:04"), icon, name, symSuffix)
 				} else {
-					permCol := term.ColorPerm(e.Mode.String(), false)
+					permCol := term.ColorPerm(permStr, false)
 					dim := "\x1b[38;5;244m"
 					nameDisp := term.HighlightSubstring(name, filter, false)
 					if nc := entryNameColor(e); nc != "" {
@@ -745,6 +746,60 @@ func clampScrolloff(selected, top, total, bodyH, scrolloff int) int {
 		top = 0
 	}
 	return top
+}
+
+// formatModePOSIX formats an os.FileMode as a fixed 10-character POSIX ls -l
+// permission string (e.g. "drwxrwxr-t", "lrwxrwxrwx") so sticky/setuid/setgid
+// bits never shift columns in the directory browser.
+func formatModePOSIX(m os.FileMode) string {
+	var buf [10]byte
+	switch {
+	case m&os.ModeDir != 0:
+		buf[0] = 'd'
+	case m&os.ModeSymlink != 0:
+		buf[0] = 'l'
+	case m&os.ModeNamedPipe != 0:
+		buf[0] = 'p'
+	case m&os.ModeSocket != 0:
+		buf[0] = 's'
+	case m&os.ModeCharDevice != 0:
+		buf[0] = 'c'
+	case m&os.ModeDevice != 0:
+		buf[0] = 'b'
+	default:
+		buf[0] = '-'
+	}
+	const rwx = "rwxrwxrwx"
+	perm := m.Perm()
+	for i := 0; i < 9; i++ {
+		if perm&(1<<uint(8-i)) != 0 {
+			buf[i+1] = rwx[i]
+		} else {
+			buf[i+1] = '-'
+		}
+	}
+	if m&os.ModeSetuid != 0 {
+		if buf[3] == 'x' {
+			buf[3] = 's'
+		} else {
+			buf[3] = 'S'
+		}
+	}
+	if m&os.ModeSetgid != 0 {
+		if buf[6] == 'x' {
+			buf[6] = 's'
+		} else {
+			buf[6] = 'S'
+		}
+	}
+	if m&os.ModeSticky != 0 {
+		if buf[9] == 'x' {
+			buf[9] = 't'
+		} else {
+			buf[9] = 'T'
+		}
+	}
+	return string(buf[:])
 }
 
 func entryNameColor(e Entry) string {

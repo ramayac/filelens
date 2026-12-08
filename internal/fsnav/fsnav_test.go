@@ -76,3 +76,27 @@ func TestNearestExistingDir5LevelsDeep(t *testing.T) {
 		t.Fatalf("5-level deleted ancestor: got=(%q, walked=%v, err=%v), want (%q, true, nil)", got, walked, err, wantAncestor)
 	}
 }
+
+func TestFormatModePOSIXFixedWidth(t *testing.T) {
+	cases := []struct {
+		mode os.FileMode
+		want string
+	}{
+		{os.ModeDir | 0o755, "drwxr-xr-x"},
+		{os.ModeDir | os.ModeSticky | 0o775, "drwxrwxr-t"},
+		{os.ModeDir | os.ModeSticky | 0o777, "drwxrwxrwt"},
+		{os.ModeDir | os.ModeSticky | 0o770, "drwxrwx--T"},
+		{os.ModeSetuid | os.ModeSetgid | os.ModeSticky | 0o755, "-rwsr-sr-t"},
+		{os.ModeSetuid | 0o644, "-rwSr--r--"},
+		{os.ModeSymlink | 0o777, "lrwxrwxrwx"},
+	}
+	for _, tc := range cases {
+		got := formatModePOSIX(tc.mode)
+		if len(got) != 10 {
+			t.Errorf("formatModePOSIX(%v) = %q (len %d), want fixed len 10", tc.mode, got, len(got))
+		}
+		if got != tc.want {
+			t.Errorf("formatModePOSIX(%v) = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+}
