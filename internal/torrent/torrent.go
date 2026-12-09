@@ -2,7 +2,7 @@ package torrent
 
 import (
 	"bytes"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- BitTorrent BEP-3 InfoHash mandates SHA-1
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -88,7 +88,7 @@ func Parse(data []byte) (*Info, error) {
 	}
 
 	if p.infoStart >= 0 && p.infoEnd > p.infoStart && p.infoEnd <= len(data) {
-		sum := sha1.Sum(data[p.infoStart:p.infoEnd])
+		sum := sha1.Sum(data[p.infoStart:p.infoEnd]) // #nosec G401 -- BitTorrent BEP-3 InfoHash mandates SHA-1
 		out.InfoHash = hex.EncodeToString(sum[:])
 	}
 

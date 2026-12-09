@@ -37,6 +37,7 @@ var ghAttestationVerify = func(assetPath string) (output string, found bool, err
 	if lerr != nil {
 		return "", false, nil
 	}
+	// #nosec G204 -- fixed gh binary and pinned attestation verification arguments
 	out, cerr := exec.Command(ghPath, "attestation", "verify", assetPath,
 		"--repo", attestationRepo, "--signer-workflow", signerWorkflow).CombinedOutput()
 	return string(out), true, cerr

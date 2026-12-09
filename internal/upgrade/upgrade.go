@@ -59,7 +59,7 @@ func defaultTokenProvider() string {
 		return t
 	}
 	if ghPath, err := exec.LookPath("gh"); err == nil {
-		if out, err := exec.Command(ghPath, "auth", "token").Output(); err == nil {
+		if out, err := exec.Command(ghPath, "auth", "token").Output(); err == nil { // #nosec G204 -- fixed gh binary and args
 			return strings.TrimSpace(string(out))
 		}
 	}
@@ -87,7 +87,7 @@ var sourceInstaller = func(modulePath string) error {
 	if err != nil {
 		return fmt.Errorf("go not found in PATH; install Go or download a release binary from GitHub")
 	}
-	cmd := exec.Command(gobin, "install", modulePath)
+	cmd := exec.Command(gobin, "install", modulePath) // #nosec G204 -- fixed go binary with constant module path
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Env = os.Environ()
@@ -554,7 +554,7 @@ func extractBinaryToStage(assetPath, assetName, stageDir string) (string, error)
 	if err := tmpStage.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(stagePath, 0o755); err != nil {
+	if err := os.Chmod(stagePath, 0o755); err != nil { // #nosec G302 -- installed CLI executable requires 0755
 		return "", err
 	}
 	cleanup = false

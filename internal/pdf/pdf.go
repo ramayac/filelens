@@ -176,7 +176,7 @@ func EnrichFromPoppler(pdfPath string, doc *Document) {
 	}
 	ctxInfo, cancelInfo := context.WithTimeout(context.Background(), pdfToolTimeout)
 	defer cancelInfo()
-	out, err := exec.CommandContext(ctxInfo, pdfinfoBin, pdfPath).Output()
+	out, err := exec.CommandContext(ctxInfo, pdfinfoBin, pdfPath).Output() // #nosec G204 -- fixed pdfinfo binary with timeout
 	if err != nil {
 		if doc.NumPages == 0 && VisualTool() != "" {
 			doc.NumPages = 1
@@ -211,7 +211,7 @@ func EnrichFromPoppler(pdfPath string, doc *Document) {
 	if len(doc.Pages) == 0 && doc.ParseErr != "" {
 		if pdftotextBin, err := exec.LookPath("pdftotext"); err == nil {
 			ctxTxt, cancelTxt := context.WithTimeout(context.Background(), pdfToolTimeout)
-			rawTxt, err := exec.CommandContext(ctxTxt, pdftotextBin, pdfPath, "-").Output()
+			rawTxt, err := exec.CommandContext(ctxTxt, pdftotextBin, pdfPath, "-").Output() // #nosec G204 -- fixed pdftotext binary with timeout
 			cancelTxt()
 			if err == nil && len(bytes.TrimSpace(rawTxt)) > 0 {
 				rawPages := strings.Split(string(rawTxt), "\f")
@@ -264,9 +264,9 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 	var cmd *exec.Cmd
 	if tool == "pdftoppm" {
 		prefix := filepath.Join(tmpDir, "page")
-		cmd = exec.CommandContext(ctx, "pdftoppm", "-png", "-r", "150", "-f", pageStr, "-l", pageStr, "-singlefile", pdfPath, prefix)
+		cmd = exec.CommandContext(ctx, "pdftoppm", "-png", "-r", "150", "-f", pageStr, "-l", pageStr, "-singlefile", pdfPath, prefix) // #nosec G204 -- fixed pdftoppm binary with timeout
 	} else {
-		cmd = exec.CommandContext(ctx, "mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr)
+		cmd = exec.CommandContext(ctx, "mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr) // #nosec G204 -- fixed mutool binary with timeout
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))

@@ -42,7 +42,10 @@ lint-wiki: ## Validate wiki/ structure and links with wiki-engine
 	wiki-engine lint
 
 vuln: ## Run govulncheck vulnerability scan
-	govulncheck ./...
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+sec: ## Run gosec static security analysis
+	go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -quiet -exclude-dir=internal/pdf/gopdf -exclude=G304 ./...
 
 bench: ## Run allocation-tracked benchmarks
 	go test -bench=. -benchmem ./internal/buffer ./internal/lang/all
