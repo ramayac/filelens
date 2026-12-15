@@ -5,30 +5,35 @@ import "testing"
 func TestFindLinksFormatsAndSafety(t *testing.T) {
 	md := New()
 
-	line := []byte("See [Guide](guide.md \"Title\"), [Spaced](<my doc.md>), <https://go.dev>, [[notes#sec|Notes]], [[#top]], `[code](skip.md)`, and [JS](javascript:alert(1)).")
+	line := []byte("See [Guide](guide.md \"Title\"), [Spaced](<my doc.md>), [Colon](notes:2026.md), <https://go.dev>, [[notes#sec|Notes]], [[#top]], [[#]], ![Alt](pic.png), `[c1](skip1.md)`, ``[c2](skip2.md)``, [Unclosed](<bad.md), and [Wiki](https://en.wikipedia.org/wiki/Go_(programming_language)).")
 	links := md.FindLinks(line, 3)
 
 	want := []struct {
+		label    string
 		target   string
 		external bool
 	}{
-		{"guide.md", false},
-		{"my doc.md", false},
-		{"https://go.dev", true},
-		{"notes.md#sec", false},
-		{"#top", false},
-		{"javascript:alert(1)", true},
+		{"Guide", "guide.md", false},
+		{"Spaced", "my doc.md", false},
+		{"Colon", "notes:2026.md", false},
+		{"https://go.dev", "https://go.dev", true},
+		{"Notes", "notes.md#sec", false},
+		{"#top", "#top", false},
+		{"Alt", "pic.png", false},
+		{"Wiki", "https://en.wikipedia.org/wiki/Go_(programming_language)", true},
 	}
 
 	if len(links) != len(want) {
 		t.Fatalf("got %d links (%+v), want %d", len(links), links, len(want))
 	}
 	for i, w := range want {
-		if links[i].Target != w.target || links[i].External != w.external {
-			t.Errorf("link[%d]: got (%q, ext=%v), want (%q, ext=%v)", i, links[i].Target, links[i].External, w.target, w.external)
+		l := links[i]
+		if l.Label != w.label || l.Target != w.target || l.External != w.external || l.Line != 3 {
+			t.Errorf("link[%d]: got (label=%q target=%q ext=%v line=%d), want (label=%q target=%q ext=%v line=3)",
+				i, l.Label, l.Target, l.External, l.Line, w.label, w.target, w.external)
 		}
-		if links[i].Line != 3 {
-			t.Errorf("link[%d]: got line %d, want 3", i, links[i].Line)
+		if l.Start < 0 || l.End <= l.Start || l.End > len(line) {
+			t.Errorf("link[%d]: invalid byte range [%d:%d] for len %d", i, l.Start, l.End, len(line))
 		}
 	}
 }

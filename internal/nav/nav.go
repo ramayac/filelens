@@ -75,64 +75,57 @@ type ResolvedTarget struct {
 	Anchor string // optional Markdown #heading slug
 }
 
-// IsMarkdownPath reports whether path has a Markdown file extension.
-func IsMarkdownPath(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
-}
+// ResolveStatus classifies the outcome of resolving a local link.
+type ResolveStatus uint8
 
-// HasURIScheme reports whether target starts with a URI scheme such as
-// http://, https://, mailto:, file://, or javascript:.
-func HasURIScheme(target string) bool {
-	colon := strings.IndexByte(target, ':')
-	if colon <= 0 {
-		return false
-	}
-	for i := 0; i < colon; i++ {
-		c := target[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 && !isAlpha {
-			return false
-		}
-		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
-			return false
-		}
-	}
-	return true
-}
+const (
+	ResolveOK ResolveStatus = iota
+	ResolveNotFound
+	ResolveBlockedNonMD
+	ResolveBlockedSymlink
+	ResolveBlockedScheme
+)
 
 // ResolveLink resolves Markdown, HTML, and Go import links relative to currentPath.
 // When currentPath is a Markdown file, resolution is strictly limited to same-file
 // #heading anchors, local regular Markdown files (.md/.markdown/.mdx), and
 // directories containing README.md.
 func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
+	res, status := Resolve(currentPath, link)
+	return res, status == ResolveOK
+}
+
+// Resolve resolves a link relative to currentPath and returns a typed ResolveStatus
+// explaining why resolution succeeded or was rejected.
+func Resolve(currentPath string, link lang.Link) (ResolvedTarget, ResolveStatus) {
 	if link.External || link.Target == "" {
-		return ResolvedTarget{}, false
+		return ResolvedTarget{}, ResolveBlockedScheme
 	}
 
-	mdSource := IsMarkdownPath(currentPath)
+	mdSource := lang.IsMarkdownPath(currentPath)
 
 	// Go import path: "go:module/pkg" (not allowed from Markdown files)
-	if strings.HasPrefix(link.Target, "go:") {
+	if pkg, ok := strings.CutPrefix(link.Target, "go:"); ok {
 		if mdSource {
-			return ResolvedTarget{}, false
+			return ResolvedTarget{}, ResolveBlockedScheme
 		}
-		pkg := strings.TrimPrefix(link.Target, "go:")
-		if p, ok := resolveGoImport(currentPath, pkg); ok {
-			return ResolvedTarget{Path: p}, true
+		if p, found := resolveGoImport(currentPath, pkg); found {
+			return ResolvedTarget{Path: p}, ResolveOK
 		}
-		return ResolvedTarget{}, false
+		return ResolvedTarget{}, ResolveNotFound
 	}
 
-	// Reject any URI scheme (http:, https:, mailto:, file:, javascript:, etc.)
-	if HasURIScheme(link.Target) {
-		return ResolvedTarget{}, false
+	// Reject any URI scheme (http://, https://, mailto:, file://, javascript:, etc.)
+	if lang.HasURIScheme(link.Target) {
+		return ResolvedTarget{}, ResolveBlockedScheme
 	}
 
 	// Same-file anchor: "#heading"
-	if strings.HasPrefix(link.Target, "#") {
-		return ResolvedTarget{Path: currentPath, Anchor: strings.TrimPrefix(link.Target, "#")}, true
+	if anc, ok := strings.CutPrefix(link.Target, "#"); ok {
+		if strings.TrimSpace(anc) == "" {
+			return ResolvedTarget{}, ResolveNotFound
+		}
+		return ResolvedTarget{Path: currentPath, Anchor: anc}, ResolveOK
 	}
 
 	targetPath := link.Target
@@ -144,9 +137,6 @@ func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 	if unescaped, err := url.PathUnescape(targetPath); err == nil {
 		targetPath = unescaped
 	}
-	if targetPath == "" {
-		return ResolvedTarget{}, false
-	}
 
 	if !filepath.IsAbs(targetPath) {
 		baseDir := filepath.Dir(currentPath)
@@ -156,7 +146,7 @@ func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 
 	fi, err := os.Stat(targetPath)
 	if err != nil {
-		return ResolvedTarget{}, false
+		return ResolvedTarget{}, ResolveNotFound
 	}
 	if fi.IsDir() {
 		candidates := []string{"README.md", "index.html", "main.go"}
@@ -165,19 +155,54 @@ func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 		}
 		for _, candidate := range candidates {
 			c := filepath.Join(targetPath, candidate)
-			if cfi, err := os.Stat(c); err == nil && cfi.Mode().IsRegular() {
-				return ResolvedTarget{Path: c, Anchor: anchor}, true
+			if st := checkFileTarget(c, mdSource); st == ResolveOK {
+				return ResolvedTarget{Path: c, Anchor: anchor}, ResolveOK
+			} else if st == ResolveBlockedSymlink {
+				return ResolvedTarget{}, ResolveBlockedSymlink
 			}
 		}
-		return ResolvedTarget{}, false
+		return ResolvedTarget{}, ResolveNotFound
+	}
+	if st := checkFileTarget(targetPath, mdSource); st != ResolveOK {
+		return ResolvedTarget{}, st
+	}
+	return ResolvedTarget{Path: targetPath, Anchor: anchor}, ResolveOK
+}
+
+// checkFileTarget verifies targetPath is a regular file and, for Markdown sources,
+// that both targetPath and its symlink-resolved real path are Markdown files.
+func checkFileTarget(targetPath string, mdSource bool) ResolveStatus {
+	lfi, err := os.Lstat(targetPath)
+	if err != nil {
+		return ResolveNotFound
+	}
+	isSymlink := lfi.Mode()&os.ModeSymlink != 0
+
+	fi, err := os.Stat(targetPath)
+	if err != nil {
+		return ResolveNotFound
 	}
 	if !fi.Mode().IsRegular() {
-		return ResolvedTarget{}, false
+		if isSymlink {
+			return ResolveBlockedSymlink
+		}
+		return ResolveBlockedNonMD
 	}
-	if mdSource && !IsMarkdownPath(targetPath) {
-		return ResolvedTarget{}, false
+
+	if !mdSource {
+		return ResolveOK
 	}
-	return ResolvedTarget{Path: targetPath, Anchor: anchor}, true
+
+	if isSymlink {
+		realPath, err := filepath.EvalSymlinks(targetPath)
+		if err != nil || !lang.IsMarkdownPath(realPath) {
+			return ResolveBlockedSymlink
+		}
+	}
+	if !lang.IsMarkdownPath(targetPath) {
+		return ResolveBlockedNonMD
+	}
+	return ResolveOK
 }
 
 func resolveGoImport(currentPath, pkg string) (string, bool) {

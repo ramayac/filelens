@@ -103,22 +103,33 @@ func (Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.
 func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 	var links []lang.Link
 	n := len(line)
+	var noCloseAngle, noCloseWiki, noCloseBracket, noCloseParen bool
+
 	for i := 0; i < n; i++ {
-		// Skip inline code spans (`...`).
+		// Skip inline code spans (`...`, ``...``, etc.).
 		if line[i] == '`' {
-			end := bytes.IndexByte(line[i+1:], '`')
-			if end >= 0 {
-				i += end + 1
+			ticks := 1
+			for i+ticks < n && line[i+ticks] == '`' {
+				ticks++
 			}
+			if closeIdx := findClosingBackticks(line[i+ticks:], ticks); closeIdx >= 0 {
+				i += ticks + closeIdx + ticks - 1
+				continue
+			}
+			i += ticks - 1
 			continue
 		}
 
 		// Autolinks: <https://...>, <http://...>, <mailto:...>
-		if line[i] == '<' {
+		if line[i] == '<' && !noCloseAngle {
 			closeAngle := bytes.IndexByte(line[i+1:], '>')
+			if closeAngle < 0 {
+				noCloseAngle = true
+				continue
+			}
 			if closeAngle > 0 {
 				inner := strings.TrimSpace(string(line[i+1 : i+1+closeAngle]))
-				if hasURIScheme(inner) && !strings.ContainsAny(inner, " \t") {
+				if lang.HasURIScheme(inner) && !strings.ContainsAny(inner, " \t") {
 					links = append(links, lang.Link{
 						Line:     lineNum,
 						Start:    i,
@@ -134,26 +145,28 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 		}
 
 		// Wikilinks: [[page]], [[page|alias]], [[page#heading]], [[page#heading|alias]]
-		if line[i] == '[' && i+1 < n && line[i+1] == '[' {
+		if line[i] == '[' && i+1 < n && line[i+1] == '[' && !noCloseWiki {
 			closeWiki := bytes.Index(line[i+2:], []byte("]]"))
+			if closeWiki < 0 {
+				noCloseWiki = true
+				continue
+			}
 			if closeWiki > 0 {
 				raw := strings.TrimSpace(string(line[i+2 : i+2+closeWiki]))
 				if raw != "" {
-					targetPart := raw
-					label := raw
-					if bar := strings.IndexByte(raw, '|'); bar >= 0 {
-						targetPart = strings.TrimSpace(raw[:bar])
-						label = strings.TrimSpace(raw[bar+1:])
+					targetPart, label := raw, raw
+					if before, after, ok := strings.Cut(raw, "|"); ok {
+						targetPart = strings.TrimSpace(before)
+						label = strings.TrimSpace(after)
 					}
-					if targetPart != "" {
-						target := normalizeWikiTarget(targetPart)
+					if target := normalizeWikiTarget(targetPart); target != "" {
 						links = append(links, lang.Link{
 							Line:     lineNum,
 							Start:    i,
 							End:      i + 2 + closeWiki + 2,
 							Label:    label,
 							Target:   target,
-							External: hasURIScheme(target),
+							External: lang.HasURIScheme(target),
 						})
 					}
 				}
@@ -163,11 +176,12 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 		}
 
 		// Standard Markdown links [label](target) and images ![alt](target).
-		if line[i] != '[' {
+		if line[i] != '[' || noCloseBracket || noCloseParen {
 			continue
 		}
 		cb := bytes.IndexByte(line[i+1:], ']')
 		if cb < 0 {
+			noCloseBracket = true
 			continue
 		}
 		cbPos := i + 1 + cb
@@ -176,6 +190,7 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 		}
 		cp := findClosingParen(line[cbPos+2:])
 		if cp < 0 {
+			noCloseParen = true
 			continue
 		}
 		rawTarget := strings.TrimSpace(string(line[cbPos+2 : cbPos+2+cp]))
@@ -195,11 +210,29 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 			End:      cbPos + 2 + cp + 1,
 			Label:    label,
 			Target:   target,
-			External: hasURIScheme(target),
+			External: lang.HasURIScheme(target),
 		})
 		i = cbPos + 2 + cp
 	}
 	return links
+}
+
+func findClosingBackticks(b []byte, count int) int {
+	for i := 0; i < len(b); {
+		if b[i] != '`' {
+			i++
+			continue
+		}
+		run := 1
+		for i+run < len(b) && b[i+run] == '`' {
+			run++
+		}
+		if run == count {
+			return i
+		}
+		i += run
+	}
+	return -1
 }
 
 func findClosingParen(b []byte) int {
@@ -221,9 +254,11 @@ func findClosingParen(b []byte) int {
 func parseMarkdownTarget(raw string) string {
 	// Angle-bracket destination: (<path with spaces.md> "optional title")
 	if strings.HasPrefix(raw, "<") {
-		if end := strings.IndexByte(raw[1:], '>'); end >= 0 {
-			return strings.TrimSpace(raw[1 : 1+end])
+		end := strings.IndexByte(raw[1:], '>')
+		if end < 0 {
+			return ""
 		}
+		return strings.TrimSpace(raw[1 : 1+end])
 	}
 	// Strip optional markdown title: (path "title")
 	if sp := strings.IndexAny(raw, " \t"); sp > 0 {
@@ -233,41 +268,28 @@ func parseMarkdownTarget(raw string) string {
 }
 
 func normalizeWikiTarget(raw string) string {
-	if strings.HasPrefix(raw, "#") || hasURIScheme(raw) {
+	if raw == "" {
+		return ""
+	}
+	if anc, ok := strings.CutPrefix(raw, "#"); ok {
+		if strings.TrimSpace(anc) == "" {
+			return ""
+		}
+		return raw
+	}
+	if lang.HasURIScheme(raw) {
 		return raw
 	}
 	pathPart := raw
 	anchor := ""
-	if hash := strings.IndexByte(raw, '#'); hash >= 0 {
-		pathPart = strings.TrimSpace(raw[:hash])
-		anchor = raw[hash:]
-	}
-	if pathPart == "" {
-		return anchor
+	if before, after, ok := strings.Cut(raw, "#"); ok {
+		pathPart = strings.TrimSpace(before)
+		anchor = "#" + after
 	}
 	if filepath.Ext(pathPart) == "" {
 		pathPart += ".md"
 	}
 	return pathPart + anchor
-}
-
-func hasURIScheme(target string) bool {
-	colon := strings.IndexByte(target, ':')
-	if colon <= 0 {
-		return false
-	}
-	for i := 0; i < colon; i++ {
-		c := target[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 && !isAlpha {
-			return false
-		}
-		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
-			return false
-		}
-	}
-	return true
 }
 
 // ToggleKey returns 'v' to toggle inline Unicode Mermaid diagram rendering.

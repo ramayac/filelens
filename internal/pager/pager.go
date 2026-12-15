@@ -179,6 +179,9 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		realLine := p.realLineIndex(viewIdx)
 		raw := p.buf.Line(realLine)
 		safe := term.SanitizeESC(term.ExpandTabs(raw, p.cfg.TabSize), p.cfg.RawANSI)
+		if p.filterQuery != "" {
+			state = p.cache.StateAt(realLine, p.buf.Line)
+		}
 		prevState := state
 		spans, state = p.lang.LexLine(safe, state, spans[:0])
 		matches := findMatches(safe, p.searchQuery)
@@ -348,8 +351,6 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			fl := p.visibleLinks[p.focusedLink]
 			if fl.External {
 				status = fmt.Sprintf(" url [%d/%d]: %s — Enter/y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
-			} else if p.isNonMarkdownLinkInMarkdown(fl) {
-				status = fmt.Sprintf(" link [%d/%d]: %s (non-md) — Enter/y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
 			} else {
 				status = fmt.Sprintf(" link [%d/%d]: %s — Enter:open y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
 			}
@@ -495,6 +496,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.mode = modeNormal
 			p.promptBuf = ""
 		case term.KeyEnter:
+			p.focusedLink = -1
 			if p.mode == modeSearch {
 				p.searchQuery = p.promptBuf
 				p.mode = modeNormal
@@ -559,6 +561,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		if p.cfg.Browse && p.horizCol == 0 {
 			return Result{Action: ActionPrevSibling, TopLine: p.topLine}, true
 		}
+		p.focusedLink = -1
 		if p.horizCol >= 4 {
 			p.horizCol -= 4
 		} else {
@@ -568,6 +571,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		if p.cfg.Browse && p.horizCol == 0 {
 			return Result{Action: ActionNextSibling, TopLine: p.topLine}, true
 		}
+		p.focusedLink = -1
 		p.horizCol += 4
 	case term.KeyTab:
 		if len(p.visibleLinks) > 0 {
@@ -582,6 +586,8 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			} else {
 				p.focusedLink--
 			}
+		} else {
+			p.statusMsg = "no links visible"
 		}
 	case term.KeyEnter:
 		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
@@ -600,19 +606,13 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case 'y':
 			if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
 				target := p.visibleLinks[p.focusedLink].Target
-				if p.copyOut != nil {
-					_ = term.CopyOSC52(p.copyOut, target)
-				}
-				p.statusMsg = "copied link: " + target
+				p.copyClipboard(target, "copied link: "+target)
 			} else {
 				target := p.origBuf.Path()
 				if target == "" {
 					target = p.origBuf.Name()
 				}
-				if p.copyOut != nil {
-					_ = term.CopyOSC52(p.copyOut, target)
-				}
-				p.statusMsg = "copied path: " + filepath.Base(target)
+				p.copyClipboard(target, "copied path: "+filepath.Base(target))
 			}
 		case 'j':
 			p.focusedLink = -1
@@ -637,10 +637,13 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.goBottom(bodyH)
 			p.follow = true
 		case 'l':
+			p.focusedLink = -1
 			p.cfg.LineNumbers = !p.cfg.LineNumbers
 		case 'w':
+			p.focusedLink = -1
 			p.cfg.Wrap = !p.cfg.Wrap
 		case 'r':
+			p.focusedLink = -1
 			p.reloadFromDisk(bodyH)
 		case '/':
 			p.mode = modeSearch
@@ -649,10 +652,12 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.mode = modeFilter
 			p.promptBuf = p.filterQuery
 		case 'n':
+			p.focusedLink = -1
 			if p.searchQuery != "" && !p.jumpMatch(1) {
 				p.statusMsg = "pattern not found"
 			}
 		case 'N':
+			p.focusedLink = -1
 			if p.searchQuery != "" && !p.jumpMatch(-1) {
 				p.statusMsg = "pattern not found"
 			}
@@ -693,40 +698,22 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	return Result{}, false
 }
 
+func (p *Pager) copyClipboard(text, okMsg string) {
+	if p.copyOut != nil {
+		if err := term.CopyOSC52(p.copyOut, text); err != nil {
+			p.statusMsg = "copy failed: " + err.Error()
+			return
+		}
+	}
+	p.statusMsg = okMsg
+}
+
 func (p *Pager) activateLink(link lang.Link) (Result, bool) {
 	if link.External {
-		if p.copyOut != nil {
-			_ = term.CopyOSC52(p.copyOut, link.Target)
-		}
-		p.statusMsg = "copied URL: " + link.Target
-		return Result{}, false
-	}
-	if p.isNonMarkdownLinkInMarkdown(link) {
-		if p.copyOut != nil {
-			_ = term.CopyOSC52(p.copyOut, link.Target)
-		}
-		p.statusMsg = "copied non-md link: " + link.Target
+		p.copyClipboard(link.Target, "copied URL: "+link.Target)
 		return Result{}, false
 	}
 	return Result{Action: ActionFollowLink, Link: link, TopLine: p.topLine}, true
-}
-
-func (p *Pager) isNonMarkdownLinkInMarkdown(link lang.Link) bool {
-	if p.lang.Name() != "Markdown" || link.External {
-		return false
-	}
-	pathPart := link.Target
-	if hash := strings.IndexByte(pathPart, '#'); hash >= 0 {
-		pathPart = pathPart[:hash]
-	}
-	if pathPart == "" {
-		return false // same-file #anchor
-	}
-	ext := strings.ToLower(filepath.Ext(pathPart))
-	if ext == "" {
-		return false // directory candidate; resolved on disk by nav.ResolveLink
-	}
-	return ext != ".md" && ext != ".markdown" && ext != ".mdx"
 }
 
 func (p *Pager) linkAtRow(mouseY int) (lang.Link, bool) {
@@ -739,6 +726,7 @@ func (p *Pager) linkAtRow(mouseY int) (lang.Link, bool) {
 }
 
 func (p *Pager) toggleTransform() {
+	p.focusedLink = -1
 	if p.transformed {
 		p.buf = p.origBuf
 		p.transformed = false

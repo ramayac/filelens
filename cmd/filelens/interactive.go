@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/ramayac/filelens/internal/archive"
@@ -234,28 +233,29 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 
 		switch res.Action {
 		case pager.ActionFollowLink:
-			if target, ok := nav.ResolveLink(curPath, res.Link); ok {
+			target, status := nav.Resolve(curPath, res.Link)
+			switch status {
+			case nav.ResolveOK:
 				history.Push(nav.Frame{Path: curPath, TopLine: res.TopLine})
 				curPath, startLine, anchor = target.Path, 0, target.Anchor
-			} else {
-				debugLog(cfg, "unresolved link %q from %s", res.Link.Target, curPath)
-				if nav.IsMarkdownPath(curPath) && !res.Link.External {
-					targetPath := res.Link.Target
-					if hash := strings.IndexByte(targetPath, '#'); hash >= 0 {
-						targetPath = targetPath[:hash]
-					}
-					if targetPath != "" && !filepath.IsAbs(targetPath) {
-						targetPath = filepath.Join(filepath.Dir(curPath), targetPath)
-					}
-					if fi, err := os.Stat(filepath.Clean(targetPath)); err == nil && !fi.IsDir() {
-						_ = term.CopyOSC52(tty.Out(), res.Link.Target)
-						statusMsg = "copied non-md link: " + res.Link.Target
-					} else {
-						statusMsg = "link not found: " + res.Link.Target
-					}
+			case nav.ResolveBlockedNonMD:
+				if err := term.CopyOSC52(tty.Out(), res.Link.Target); err != nil {
+					statusMsg = "copy failed: " + err.Error()
 				} else {
-					statusMsg = "cannot open link: " + res.Link.Target
+					statusMsg = "copied non-md link: " + res.Link.Target
 				}
+				startLine = res.TopLine
+			case nav.ResolveBlockedSymlink:
+				debugLog(cfg, "blocked symlink link %q from %s", res.Link.Target, curPath)
+				statusMsg = "link blocked (non-md symlink): " + res.Link.Target
+				startLine = res.TopLine
+			case nav.ResolveNotFound:
+				debugLog(cfg, "unresolved link %q from %s", res.Link.Target, curPath)
+				statusMsg = "link not found: " + res.Link.Target
+				startLine = res.TopLine
+			default:
+				debugLog(cfg, "blocked link %q from %s", res.Link.Target, curPath)
+				statusMsg = "cannot open link: " + res.Link.Target
 				startLine = res.TopLine
 			}
 		case pager.ActionBack:
