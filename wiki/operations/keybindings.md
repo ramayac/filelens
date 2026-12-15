@@ -30,7 +30,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `l` | Toggle line numbers |
 | `w` | Toggle word wrap (`[wrap]`) |
 | `r` | Reload file from disk (keeps cached copy if deleted) |
-| `y` | Copy current file path to clipboard (OSC 52) |
+| `y` | Copy focused link or current file path to clipboard (OSC 52) |
 | `?` | Open in-app keybinding help overlay |
 | `q` | Quit |
 
@@ -46,7 +46,8 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 
 | Key | Action |
 | :--- | :--- |
-| `Tab` / `Enter` | Cycle and follow links (Markdown, HTML, Go imports, M3U) |
+| `Tab` / `Shift-Tab` | Cycle visible links (`Esc` clears focus) |
+| `Enter` | Open focused local link (strictly `.md`/`.markdown`/`.mdx`, `#heading`, or `README.md` dir from Markdown) or copy external/non-md link via OSC 52 |
 | `Home` / `Ctrl-O` / `[` | Go back to previous page or directory view |
 | `]` | Go forward in history |
 | `←` / `→` | Step to previous / next sibling file (in `-b` browse mode) |

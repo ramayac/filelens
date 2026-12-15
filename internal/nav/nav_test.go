@@ -57,3 +57,57 @@ func TestResolveMarkdownAndGoImports(t *testing.T) {
 		t.Errorf("unexpected Go import resolve: %+v %v", resGo, ok)
 	}
 }
+
+func TestResolveMarkdownStrictPolicy(t *testing.T) {
+	dir := t.TempDir()
+	docA := filepath.Join(dir, "index.md")
+	docSpace := filepath.Join(dir, "my doc.md")
+	docMDX := filepath.Join(dir, "page.mdx")
+	nonMD := filepath.Join(dir, "script.sh")
+	noExt := filepath.Join(dir, "Makefile")
+	docsDir := filepath.Join(dir, "docs")
+	htmlDir := filepath.Join(dir, "web")
+
+	_ = os.WriteFile(docA, []byte("# Index\n"), 0o600)
+	_ = os.WriteFile(docSpace, []byte("# Spaced\n"), 0o600)
+	_ = os.WriteFile(docMDX, []byte("# MDX\n"), 0o600)
+	_ = os.WriteFile(nonMD, []byte("#!/bin/sh\n"), 0o600)
+	_ = os.WriteFile(noExt, []byte("all:\n"), 0o600)
+	_ = os.MkdirAll(docsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(docsDir, "README.md"), []byte("# Docs\n"), 0o600)
+	_ = os.MkdirAll(htmlDir, 0o755)
+	_ = os.WriteFile(filepath.Join(htmlDir, "index.html"), []byte("<h1>Hi</h1>\n"), 0o600)
+
+	// Allowed: URL-encoded .md, .mdx, same-file anchor, directory with README.md
+	if res, ok := ResolveLink(docA, lang.Link{Target: "my%20doc.md"}); !ok || res.Path != docSpace {
+		t.Errorf("expected URL-encoded md to resolve, got %+v %v", res, ok)
+	}
+	if res, ok := ResolveLink(docA, lang.Link{Target: "page.mdx"}); !ok || res.Path != docMDX {
+		t.Errorf("expected .mdx to resolve, got %+v %v", res, ok)
+	}
+	if res, ok := ResolveLink(docA, lang.Link{Target: "#intro"}); !ok || res.Path != docA || res.Anchor != "intro" {
+		t.Errorf("expected same-file anchor to resolve, got %+v %v", res, ok)
+	}
+	if res, ok := ResolveLink(docA, lang.Link{Target: "docs"}); !ok || res.Path != filepath.Join(docsDir, "README.md") {
+		t.Errorf("expected docs/README.md to resolve, got %+v %v", res, ok)
+	}
+
+	// Blocked from Markdown: non-md files, extensionless regular files, dir without README.md, URI schemes, go: imports
+	blocked := []lang.Link{
+		{Target: "script.sh"},
+		{Target: "Makefile"},
+		{Target: "web"},
+		{Target: "missing.md"},
+		{Target: "https://example.com", External: true},
+		{Target: "http://example.com"},
+		{Target: "mailto:user@example.com"},
+		{Target: "file:///etc/passwd"},
+		{Target: "javascript:alert(1)"},
+		{Target: "go:fmt"},
+	}
+	for _, tc := range blocked {
+		if res, ok := ResolveLink(docA, tc); ok {
+			t.Errorf("expected strict Markdown policy to block %q, but resolved to %+v", tc.Target, res)
+		}
+	}
+}

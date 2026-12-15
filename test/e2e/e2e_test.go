@@ -149,21 +149,43 @@ func TestE2EMarkdownLinkNavigation(t *testing.T) {
 	dir := t.TempDir()
 	aPath := filepath.Join(dir, "index.md")
 	bPath := filepath.Join(dir, "guide.md")
-	_ = os.WriteFile(aPath, []byte("# Index\n\nOpen [Guide](guide.md#deep-dive)\n"), 0o600)
+	txtPath := filepath.Join(dir, "notes.txt")
+	_ = os.WriteFile(aPath, []byte("# Index\n\nOpen [Guide](guide.md#deep-dive) [Web](https://example.com) [Notes](notes.txt) [Missing](missing.md)\n"), 0o600)
 	_ = os.WriteFile(bPath, []byte("# Guide\n\n## Deep Dive\nTARGET_CONTENT_HERE\n"), 0o600)
+	_ = os.WriteFile(txtPath, []byte("plain text\n"), 0o600)
 
 	s := startPTY(t, "--no-color", aPath)
 	s.waitFor("# Index", 2*time.Second)
 
-	// Tab focuses the markdown link, Enter follows it
+	// 1. Tab focuses the first markdown link, Enter follows it
 	s.send("\t")
-	time.Sleep(50 * time.Millisecond)
+	s.waitFor("link [1/4]: guide.md#deep-dive", 2*time.Second)
 	s.send("\r")
 	s.waitFor("TARGET_CONTENT_HERE", 2*time.Second)
 
-	// Ctrl-O goes back to index.md, then q quits
+	// Ctrl-O goes back to index.md
 	s.send("\x0f")
 	s.waitFor("# Index", 2*time.Second)
+
+	// 2. Tab twice to focus external URL, Enter copies via OSC 52 without leaving index.md
+	s.send("\t\t")
+	s.waitFor("url [2/4]: https://example.com", 2*time.Second)
+	s.send("\r")
+	s.waitFor("copied URL: https://example.com", 2*time.Second)
+	s.waitFor("\x1b]52;c;", 2*time.Second)
+
+	// 3. Tab to non-md local link, Enter copies via OSC 52 instead of opening
+	s.send("\t")
+	s.waitFor("(non-md)", 2*time.Second)
+	s.send("\r")
+	s.waitFor("copied non-md link: notes.txt", 2*time.Second)
+
+	// 4. Tab to missing .md link, Enter reports link not found
+	s.send("\t")
+	s.waitFor("link [4/4]: missing.md", 2*time.Second)
+	s.send("\r")
+	s.waitFor("link not found: missing.md", 2*time.Second)
+
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }

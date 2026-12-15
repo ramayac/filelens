@@ -1,6 +1,7 @@
 package nav
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,18 +75,58 @@ type ResolvedTarget struct {
 	Anchor string // optional Markdown #heading slug
 }
 
+// IsMarkdownPath reports whether path has a Markdown file extension.
+func IsMarkdownPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+}
+
+// HasURIScheme reports whether target starts with a URI scheme such as
+// http://, https://, mailto:, file://, or javascript:.
+func HasURIScheme(target string) bool {
+	colon := strings.IndexByte(target, ':')
+	if colon <= 0 {
+		return false
+	}
+	for i := 0; i < colon; i++ {
+		c := target[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveLink resolves Markdown, HTML, and Go import links relative to currentPath.
+// When currentPath is a Markdown file, resolution is strictly limited to same-file
+// #heading anchors, local regular Markdown files (.md/.markdown/.mdx), and
+// directories containing README.md.
 func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 	if link.External || link.Target == "" {
 		return ResolvedTarget{}, false
 	}
 
-	// Go import path: "go:module/pkg"
+	mdSource := IsMarkdownPath(currentPath)
+
+	// Go import path: "go:module/pkg" (not allowed from Markdown files)
 	if strings.HasPrefix(link.Target, "go:") {
+		if mdSource {
+			return ResolvedTarget{}, false
+		}
 		pkg := strings.TrimPrefix(link.Target, "go:")
 		if p, ok := resolveGoImport(currentPath, pkg); ok {
 			return ResolvedTarget{Path: p}, true
 		}
+		return ResolvedTarget{}, false
+	}
+
+	// Reject any URI scheme (http:, https:, mailto:, file:, javascript:, etc.)
+	if HasURIScheme(link.Target) {
 		return ResolvedTarget{}, false
 	}
 
@@ -100,6 +141,12 @@ func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 		anchor = targetPath[hash+1:]
 		targetPath = targetPath[:hash]
 	}
+	if unescaped, err := url.PathUnescape(targetPath); err == nil {
+		targetPath = unescaped
+	}
+	if targetPath == "" {
+		return ResolvedTarget{}, false
+	}
 
 	if !filepath.IsAbs(targetPath) {
 		baseDir := filepath.Dir(currentPath)
@@ -112,13 +159,22 @@ func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
 		return ResolvedTarget{}, false
 	}
 	if fi.IsDir() {
-		// Try README.md or index.html inside directory
-		for _, candidate := range []string{"README.md", "index.html", "main.go"} {
+		candidates := []string{"README.md", "index.html", "main.go"}
+		if mdSource {
+			candidates = []string{"README.md"}
+		}
+		for _, candidate := range candidates {
 			c := filepath.Join(targetPath, candidate)
-			if _, err := os.Stat(c); err == nil {
+			if cfi, err := os.Stat(c); err == nil && cfi.Mode().IsRegular() {
 				return ResolvedTarget{Path: c, Anchor: anchor}, true
 			}
 		}
+		return ResolvedTarget{}, false
+	}
+	if !fi.Mode().IsRegular() {
+		return ResolvedTarget{}, false
+	}
+	if mdSource && !IsMarkdownPath(targetPath) {
 		return ResolvedTarget{}, false
 	}
 	return ResolvedTarget{Path: targetPath, Anchor: anchor}, true

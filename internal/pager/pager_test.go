@@ -466,3 +466,104 @@ func TestPagerRefreshAndDeletedAncestor(t *testing.T) {
 		t.Errorf("expected in-memory message, got %q", pMem.statusMsg)
 	}
 }
+
+func TestMarkdownStrictLinksAndClipboardCopy(t *testing.T) {
+	src := strings.Join([]string{
+		"# Doc",
+		"```md",
+		"[fenced](ignored.md)",
+		"```",
+		"Open [Guide](guide.md) or [Site](https://example.com) or [Pic](pic.png).",
+	}, "\n") + "\n"
+
+	buf := buffer.FromBytes("/tmp/doc.md", []byte(src))
+	cfg := config.Default()
+	cfg.NoColor = true
+	p := New(buf, markdown.New(), cfg, Options{})
+
+	var oscOut bytes.Buffer
+	p.copyOut = &oscOut
+
+	var frame bytes.Buffer
+	if err := p.RenderFrame(&frame, 100, 12); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fenced code block link must be ignored; only the 3 links on line 4 should appear.
+	if len(p.visibleLinks) != 3 {
+		t.Fatalf("expected 3 visible links (skipping fence), got %d: %+v", len(p.visibleLinks), p.visibleLinks)
+	}
+
+	// Focus 1st link (guide.md): 'y' copies link target, Esc clears focus so 'y' copies file path.
+	p.handleKey(term.KeyEvent{Kind: term.KeyTab}, 11)
+	frame.Reset()
+	_ = p.RenderFrame(&frame, 100, 12)
+	if !strings.Contains(frame.String(), "link [1/3]: guide.md") {
+		t.Errorf("expected focused link banner in --no-color status bar, got: %q", frame.String())
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'y'}, 11)
+	if !strings.Contains(oscOut.String(), "\x1b]52;c;") || p.statusMsg != "copied link: guide.md" {
+		t.Errorf("expected OSC 52 link copy, status=%q out=%q", p.statusMsg, oscOut.String())
+	}
+
+	p.handleKey(term.KeyEvent{Kind: term.KeyEsc}, 11)
+	if p.focusedLink != -1 {
+		t.Errorf("expected Esc to clear focusedLink, got %d", p.focusedLink)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'y'}, 11)
+	if p.statusMsg != "copied path: doc.md" {
+		t.Errorf("expected y after Esc to copy file path, got %q", p.statusMsg)
+	}
+
+	// Tab twice to reach https://example.com -> Enter copies URL via OSC 52 without exiting.
+	p.handleKey(term.KeyEvent{Kind: term.KeyTab}, 11)
+	p.handleKey(term.KeyEvent{Kind: term.KeyTab}, 11)
+	oscOut.Reset()
+	res, done := p.handleKey(term.KeyEvent{Kind: term.KeyEnter}, 11)
+	if done || res.Action != ActionQuit {
+		t.Errorf("expected external URL Enter to stay in pager, got res=%+v done=%v", res, done)
+	}
+	if !strings.Contains(oscOut.String(), "\x1b]52;c;") || p.statusMsg != "copied URL: https://example.com" {
+		t.Errorf("expected OSC 52 URL copy, status=%q out=%q", p.statusMsg, oscOut.String())
+	}
+
+	// Tab once more to reach pic.png -> Enter copies non-md link via OSC 52 without exiting.
+	p.handleKey(term.KeyEvent{Kind: term.KeyTab}, 11)
+	oscOut.Reset()
+	res, done = p.handleKey(term.KeyEvent{Kind: term.KeyEnter}, 11)
+	if done {
+		t.Errorf("expected non-md link Enter to stay in pager, got res=%+v", res)
+	}
+	if !strings.Contains(oscOut.String(), "\x1b]52;c;") || p.statusMsg != "copied non-md link: pic.png" {
+		t.Errorf("expected OSC 52 non-md copy, status=%q out=%q", p.statusMsg, oscOut.String())
+	}
+
+	// Scrolling clears focusedLink.
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'j'}, 11)
+	if p.focusedLink != -1 {
+		t.Errorf("expected scroll to clear focusedLink, got %d", p.focusedLink)
+	}
+}
+
+func TestWrappedLinkMouseRowMapping(t *testing.T) {
+	// Long prefix pushes [Guide](guide.md) onto wrapped visual row 1 at width 24.
+	src := "01234567890123456789 [Guide](guide.md)\n"
+	buf := buffer.FromBytes("wrap.md", []byte(src))
+	cfg := config.Default()
+	cfg.NoColor = true
+	cfg.LineNumbers = false
+	cfg.Wrap = true
+	p := New(buf, markdown.New(), cfg, Options{})
+
+	var frame bytes.Buffer
+	if err := p.RenderFrame(&frame, 24, 6); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.linkAtRow(0); ok {
+		t.Error("did not expect link on visual row 0")
+	}
+	link, ok := p.linkAtRow(1)
+	if !ok || link.Target != "guide.md" {
+		t.Errorf("expected guide.md on wrapped visual row 1, got %+v ok=%v", link, ok)
+	}
+}
