@@ -8,6 +8,10 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-15] ingest | Document Go patch-tracking lesson for CI govulncheck
+
+- Added Incident 10 (`govulncheck` failing on stale cached Go patch version in CI) to `wiki/incidents/lessons-learned.md`, documenting why `actions/setup-go` needs `go-version: "1.27.x"` together with `check-latest: true`.
+
 ## [2026-12-08] ingest | Add manual refresh (r) and deleted-ancestor recovery
 
 - Added `r` reload in `internal/pager/pager.go` (reloads from disk, clamps `topLine`, keeps cached copy with warning if file/ancestor is deleted).

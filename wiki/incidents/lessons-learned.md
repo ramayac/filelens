@@ -14,6 +14,7 @@ sources:
   - file: internal/buffer/buffer.go
   - file: internal/upgrade/upgrade.go
   - file: .github/workflows/release.yml
+  - file: .github/workflows/ci.yml
 tags:
   - incident
   - lessons-learned
@@ -80,3 +81,12 @@ related:
 - **Root Cause**: Upstream `dslipak/pdf@v0.0.2` removed `panic()` from `buffer.errorf()`, so `buffer.reload()` returned a non-EOF read error without setting `b.eof = true`. `readByte()` returned `'\n'` forever and `readToken()` spun indefinitely.
 - **Fix**: Vendored the parser into `internal/pdf/gopdf/`, set `b.eof = true` on any zero-byte read error in `reload()`, added a `2,000,000`-token cap in `Interpret`, added 10-second `exec.CommandContext` timeouts for poppler/mupdf tools, and added `internal/guard` (`FILELENS_MEM_LIMIT` + `--debug` stall watchdog).
 - **Rule**: Any custom lexer or stream loop must mark EOF on read errors and enforce an iteration budget.
+
+## 10. `govulncheck` Failing on Stale Cached Go Patch Version in CI
+
+- **Symptom**: The scheduled `Go Vulnerability Check` job failed with 4 Go standard library CVEs (`GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7038`) fixed in `go1.27.5`, even though local `govulncheck` passed. Updating `go.mod` to `1.27.5` and `actions/setup-go` to `go-version: "1.27.x"` still failed with `go: go.mod requires go >= 1.27.5 (running go 1.27.4; GOTOOLCHAIN=local)`.
+- **Root Cause**: Two issues combined:
+  1. `go-version-file: go.mod` pinned CI to an exact patch version (`1.27.4`), and Dependabot does not bump the `go` directive in `go.mod`.
+  2. `actions/setup-go` defaults to `check-latest: false`, so it picked the older `1.27.4` cached on the runner instead of fetching `1.27.5`.
+- **Fix**: Updated `go.mod` to `1.27.5`, changed all `actions/setup-go` steps in `ci.yml`, `release.yml`, and `fuzz.yml` to `go-version: "1.27.x"`, and set `check-latest: true`.
+- **Rule**: Track `<major>.<minor>.x` with `check-latest: true` in `actions/setup-go` so CI and releases always pick up the latest Go security patch.
