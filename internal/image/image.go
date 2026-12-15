@@ -9,7 +9,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -48,12 +47,7 @@ func SniffFormat(head []byte) (string, bool) {
 
 // DetectProtocol picks Kitty Graphics Protocol when supported, else universal TrueColor half-blocks.
 func DetectProtocol() Protocol {
-	if os.Getenv("KITTY_WINDOW_ID") != "" {
-		return ProtocolKitty
-	}
-	t := os.Getenv("TERM")
-	tp := os.Getenv("TERM_PROGRAM")
-	if t == "xterm-kitty" || t == "xterm-ghostty" || tp == "WezTerm" || tp == "ghostty" {
+	if term.IsModernTerminal() {
 		return ProtocolKitty
 	}
 	return ProtocolHalfBlock
@@ -131,9 +125,25 @@ func (m ScaleMode) String() string {
 // KittyClearSeq deletes all Kitty Graphics Protocol image placements quietly (q=2).
 const KittyClearSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
 
-// EncodeKitty encodes img in default ModeFit using Kitty Graphics Protocol (q=2 quiet mode).
-func EncodeKitty(img image.Image, cols, rows int) (string, error) {
-	return EncodeKittyMode(img, cols, rows, ModeFit)
+// WriteFrame renders img into dst using Kitty Graphics Protocol when supported
+// (at zoom == 1.0 with color enabled) or TrueColor half-block lines otherwise.
+func WriteFrame(dst *bytes.Buffer, img image.Image, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
+	if proto == ProtocolKitty && zoom == 1.0 && !noColor {
+		if seq, err := EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
+			dst.WriteString(seq)
+		}
+		fmt.Fprintf(dst, "\x1b[%d;1H", h)
+		return
+	}
+	maxCols := min(max(int(float64(w)*zoom), 4), w)
+	maxRows := min(max(int(float64(bodyH)*zoom), 2), bodyH)
+	lines := RenderHalfBlock(img, maxCols, maxRows)
+	for i := 0; i < bodyH; i++ {
+		if i < len(lines) {
+			dst.WriteString(lines[i])
+		}
+		dst.WriteString(term.ClearEOL + "\r\n")
+	}
 }
 
 // EncodeKittyMode encodes img with exact aspect-ratio preservation:
@@ -247,27 +257,8 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			for i := len(metaLines); i < bodyH; i++ {
 				dst.WriteString(term.ClearEOL + "\r\n")
 			}
-		} else if proto == ProtocolKitty && zoom == 1.0 && !cfg.NoColor {
-			if seq, err := EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
-				dst.WriteString(seq)
-			}
-			fmt.Fprintf(dst, "\x1b[%d;1H", h)
 		} else {
-			maxCols := max(int(float64(w)*zoom), 4)
-			if maxCols > w {
-				maxCols = w
-			}
-			maxRows := max(int(float64(bodyH)*zoom), 2)
-			if maxRows > bodyH {
-				maxRows = bodyH
-			}
-			lines := RenderHalfBlock(img, maxCols, maxRows)
-			for i := 0; i < bodyH; i++ {
-				if i < len(lines) {
-					dst.WriteString(lines[i])
-				}
-				dst.WriteString(term.ClearEOL + "\r\n")
-			}
+			WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
 		}
 
 		if !cfg.NoColor {

@@ -335,7 +335,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		if selected >= len(view) {
 			selected = max(len(view)-1, 0)
 		}
-		top = clampScrolloff(selected, top, len(view), bodyH, 4)
+		top = term.ClampScrolloff(selected, top, len(view), bodyH, 4)
 
 		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
@@ -725,27 +725,6 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			return DirResult{}, err
 		}
 	}
-}
-
-func clampScrolloff(selected, top, total, bodyH, scrolloff int) int {
-	if total <= bodyH {
-		return 0
-	}
-	margin := min(scrolloff, max((bodyH-1)/2, 0))
-	if selected < top+margin {
-		top = max(selected-margin, 0)
-	}
-	if selected >= top+bodyH-margin {
-		top = selected - bodyH + margin + 1
-	}
-	maxTop := max(total-bodyH, 0)
-	if top > maxTop {
-		top = maxTop
-	}
-	if top < 0 {
-		top = 0
-	}
-	return top
 }
 
 // formatModePOSIX formats an os.FileMode as a fixed 10-character POSIX ls -l

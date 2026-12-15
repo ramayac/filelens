@@ -73,13 +73,12 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return nil
 	}
-	ext := strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "rtsp://")
 	return []lang.Link{{
 		Line:     lineNum,
 		Start:    0,
 		End:      len(line),
 		Label:    trimmed,
 		Target:   trimmed,
-		External: ext,
+		External: lang.HasURIScheme(trimmed),
 	}}
 }

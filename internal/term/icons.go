@@ -6,6 +6,17 @@ import (
 	"strings"
 )
 
+// IsModernTerminal reports whether the current terminal supports modern
+// capabilities such as Kitty Graphics Protocol and Nerd Font glyphs.
+func IsModernTerminal() bool {
+	if os.Getenv("KITTY_WINDOW_ID") != "" {
+		return true
+	}
+	t := os.Getenv("TERM")
+	tp := os.Getenv("TERM_PROGRAM")
+	return t == "xterm-ghostty" || t == "xterm-kitty" || tp == "ghostty" || tp == "WezTerm"
+}
+
 // ResolveIconMode resolves "auto", "nerd", "unicode", or "none" into a concrete mode
 // ("nerd", "unicode", or "none"). Always returns "none" when noColor is true.
 func ResolveIconMode(mode string, noColor bool) string {
@@ -20,12 +31,7 @@ func ResolveIconMode(mode string, noColor bool) string {
 	case "unicode":
 		return "unicode"
 	default:
-		if os.Getenv("KITTY_WINDOW_ID") != "" {
-			return "nerd"
-		}
-		t := os.Getenv("TERM")
-		tp := os.Getenv("TERM_PROGRAM")
-		if t == "xterm-ghostty" || t == "xterm-kitty" || tp == "ghostty" || tp == "WezTerm" {
+		if IsModernTerminal() {
 			return "nerd"
 		}
 		return "unicode"

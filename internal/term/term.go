@@ -102,9 +102,6 @@ func OpenTTY(enableMouse bool) (*TTY, error) {
 	return t, nil
 }
 
-// In returns the raw input reader.
-func (t *TTY) In() io.Reader { return t.in }
-
 // Out returns the terminal output writer.
 func (t *TTY) Out() io.Writer { return t.out }
 

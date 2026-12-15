@@ -149,11 +149,6 @@ func NewRegistry(langs ...Language) *Registry {
 	return &Registry{langs: langs}
 }
 
-// Register appends a language module.
-func (r *Registry) Register(l Language) {
-	r.langs = append(r.langs, l)
-}
-
 // Detect returns the first matching Language for filename and firstLine, or Plain{}.
 func (r *Registry) Detect(filename string, firstLine []byte) Language {
 	base := filepath.Base(filename)

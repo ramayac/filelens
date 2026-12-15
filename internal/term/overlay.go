@@ -214,3 +214,26 @@ func RenderOverlay(dst *bytes.Buffer, w, h int, title string, lines []string, fo
 	fmt.Fprintf(dst, "\x1b[%d;%dH%s╰%s╯%s",
 		row, startCol, borderColor, strings.Repeat("─", max(boxW-2, 0)), reset)
 }
+
+// ClampScrolloff adjusts a list viewport top index so selected stays visible
+// within bodyH rows while keeping at least scrolloff context rows when possible.
+func ClampScrolloff(selected, top, total, bodyH, scrolloff int) int {
+	if total <= bodyH {
+		return 0
+	}
+	margin := min(scrolloff, max((bodyH-1)/2, 0))
+	if selected < top+margin {
+		top = max(selected-margin, 0)
+	}
+	if selected >= top+bodyH-margin {
+		top = selected - bodyH + margin + 1
+	}
+	maxTop := max(total-bodyH, 0)
+	if top > maxTop {
+		top = maxTop
+	}
+	if top < 0 {
+		top = 0
+	}
+	return top
+}

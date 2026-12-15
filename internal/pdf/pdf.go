@@ -317,20 +317,8 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 			for i := 0; i < bodyH; i++ {
 				dst.WriteString(term.ClearEOL + "\r\n")
 			}
-		} else if proto == imageview.ProtocolKitty && !cfg.NoColor {
-			if seq, err := imageview.EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
-				dst.WriteString(seq)
-			}
-			fmt.Fprintf(dst, "\x1b[%d;1H", h)
 		} else {
-			lines := imageview.RenderHalfBlock(img, w, bodyH)
-			for i := 0; i < bodyH; i++ {
-				if i < len(lines) {
-					dst.WriteString(lines[i])
-				}
-				dst.WriteString(term.ClearEOL)
-				dst.WriteString("\r\n")
-			}
+			imageview.WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
 		}
 
 		if !cfg.NoColor {
