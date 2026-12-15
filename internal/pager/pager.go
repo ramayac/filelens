@@ -49,33 +49,34 @@ const (
 
 // Pager holds the interactive text pager state.
 type Pager struct {
-	origBuf      *buffer.Buffer
-	buf          *buffer.Buffer
-	lang         lang.Language
-	cfg          config.Config
-	theme        lang.Theme
-	cache        *lang.Cache
-	topLine      int
-	horizCol     int
-	follow       bool // tail -f mode when parked at bottom (G)
-	searchQuery  string
-	matchLines   []int // 0-based view line indices matching searchQuery
-	filterQuery  string
-	filteredIdx  []int // 0-based line indices into buf when filterQuery != ""
-	mode         inputMode
-	promptBuf    string
-	statusMsg    string
-	showHelp     bool
-	copyOut      io.Writer
-	transformed  bool
-	visibleLinks []lang.Link
-	focusedLink  int // index into visibleLinks, -1 when none
-	canBack      bool
-	canForward   bool
-	multiFile    bool
-	allowVisual  bool
-	siblingBadge string
-	kindBuf      []lang.TokenKind
+	origBuf         *buffer.Buffer
+	buf             *buffer.Buffer
+	lang            lang.Language
+	cfg             config.Config
+	theme           lang.Theme
+	cache           *lang.Cache
+	topLine         int
+	horizCol        int
+	follow          bool // tail -f mode when parked at bottom (G)
+	searchQuery     string
+	matchLines      []int // 0-based view line indices matching searchQuery
+	filterQuery     string
+	filteredIdx     []int // 0-based line indices into buf when filterQuery != ""
+	mode            inputMode
+	promptBuf       string
+	statusMsg       string
+	showHelp        bool
+	copyOut         io.Writer
+	transformed     bool
+	visibleLinks    []lang.Link
+	visibleLinkRows []int // parallel to visibleLinks: 0-based screen row
+	focusedLink     int   // index into visibleLinks, -1 when none
+	canBack         bool
+	canForward      bool
+	multiFile       bool
+	allowVisual     bool
+	siblingBadge    string
+	kindBuf         []lang.TokenKind
 }
 
 // Options configures an interactive Pager session.
@@ -150,6 +151,7 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 
 	// Collect visible links for Tab / Mouse navigation.
 	p.visibleLinks = p.visibleLinks[:0]
+	p.visibleLinkRows = p.visibleLinkRows[:0]
 	lf, hasLinks := p.lang.(lang.LinkFinder)
 
 	var spans []lang.Span
@@ -177,15 +179,34 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		realLine := p.realLineIndex(viewIdx)
 		raw := p.buf.Line(realLine)
 		safe := term.SanitizeESC(term.ExpandTabs(raw, p.cfg.TabSize), p.cfg.RawANSI)
+		if p.filterQuery != "" {
+			state = p.cache.StateAt(realLine, p.buf.Line)
+		}
+		prevState := state
 		spans, state = p.lang.LexLine(safe, state, spans[:0])
 		matches := findMatches(safe, p.searchQuery)
 
-		if hasLinks {
-			p.visibleLinks = append(p.visibleLinks, lf.FindLinks(safe, realLine)...)
+		var lineLinks []lang.Link
+		if hasLinks && !(p.lang.Name() == "Markdown" && (prevState != 0 || state != 0)) {
+			lineLinks = lf.FindLinks(safe, realLine)
 		}
 
 		if p.cfg.Wrap {
 			chunks := term.WordWrapRanges(string(safe), textW)
+			baseRow := row
+			for _, l := range lineLinks {
+				linkRow := baseRow
+				for ci, ch := range chunks {
+					if l.Start >= ch.StartByte && l.Start < ch.EndByte {
+						linkRow = baseRow + ci
+						break
+					}
+				}
+				if linkRow < bodyH {
+					p.visibleLinks = append(p.visibleLinks, l)
+					p.visibleLinkRows = append(p.visibleLinkRows, linkRow)
+				}
+			}
 			for ci, ch := range chunks {
 				if row >= bodyH {
 					break
@@ -223,6 +244,11 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 			continue
 		}
 
+		for _, l := range lineLinks {
+			p.visibleLinks = append(p.visibleLinks, l)
+			p.visibleLinkRows = append(p.visibleLinkRows, row)
+		}
+
 		if p.cfg.LineNumbers {
 			if !p.cfg.NoColor {
 				dst.WriteString(p.theme.LineNum)
@@ -254,6 +280,10 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		dst.WriteString(term.ClearEOL)
 		dst.WriteString("\r\n")
 		row++
+	}
+
+	if p.focusedLink >= len(p.visibleLinks) {
+		p.focusedLink = -1
 	}
 
 	// Render status bar on last row.
@@ -317,6 +347,13 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		right := fmt.Sprintf(" %s | %d/%d (%s) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, posLabel)
 		if p.statusMsg != "" {
 			status = " " + p.statusMsg
+		} else if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+			fl := p.visibleLinks[p.focusedLink]
+			if fl.External {
+				status = fmt.Sprintf(" url [%d/%d]: %s — Enter/y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
+			} else {
+				status = fmt.Sprintf(" link [%d/%d]: %s — Enter:open y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
+			}
 		} else {
 			hints := " ?:help"
 			if p.allowVisual {
@@ -459,6 +496,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.mode = modeNormal
 			p.promptBuf = ""
 		case term.KeyEnter:
+			p.focusedLink = -1
 			if p.mode == modeSearch {
 				p.searchQuery = p.promptBuf
 				p.mode = modeNormal
@@ -485,19 +523,25 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	switch ev.Kind {
 	case term.KeyCtrlC:
 		return Result{Action: ActionQuit, TopLine: p.topLine}, true
+	case term.KeyEsc:
+		p.focusedLink = -1
 	case term.KeyCtrlO, term.KeyBackspace:
 		if p.canBack {
 			return Result{Action: ActionBack, TopLine: p.topLine}, true
 		}
 	case term.KeyUp, term.KeyMouseWheelUp:
+		p.focusedLink = -1
 		p.follow = false
 		p.topLine--
 	case term.KeyDown, term.KeyMouseWheelDown:
+		p.focusedLink = -1
 		p.topLine++
 	case term.KeyPgUp, term.KeyCtrlU:
+		p.focusedLink = -1
 		p.follow = false
 		p.topLine -= max(bodyH/2, 1)
 	case term.KeyPgDn, term.KeyCtrlD:
+		p.focusedLink = -1
 		p.topLine += max(bodyH/2, 1)
 	case term.KeyHome:
 		if p.canBack {
@@ -506,15 +550,18 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		if p.cfg.Browse {
 			return Result{Action: ActionOpenParentDir, TopLine: p.topLine}, true
 		}
+		p.focusedLink = -1
 		p.follow = false
 		p.topLine = 0
 	case term.KeyEnd:
+		p.focusedLink = -1
 		p.goBottom(bodyH)
 		p.follow = true
 	case term.KeyLeft:
 		if p.cfg.Browse && p.horizCol == 0 {
 			return Result{Action: ActionPrevSibling, TopLine: p.topLine}, true
 		}
+		p.focusedLink = -1
 		if p.horizCol >= 4 {
 			p.horizCol -= 4
 		} else {
@@ -524,6 +571,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		if p.cfg.Browse && p.horizCol == 0 {
 			return Result{Action: ActionNextSibling, TopLine: p.topLine}, true
 		}
+		p.focusedLink = -1
 		p.horizCol += 4
 	case term.KeyTab:
 		if len(p.visibleLinks) > 0 {
@@ -538,14 +586,16 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			} else {
 				p.focusedLink--
 			}
+		} else {
+			p.statusMsg = "no links visible"
 		}
 	case term.KeyEnter:
 		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
-			return Result{Action: ActionFollowLink, Link: p.visibleLinks[p.focusedLink], TopLine: p.topLine}, true
+			return p.activateLink(p.visibleLinks[p.focusedLink])
 		}
 	case term.KeyMouseClick:
 		if link, ok := p.linkAtRow(ev.MouseY); ok {
-			return Result{Action: ActionFollowLink, Link: link, TopLine: p.topLine}, true
+			return p.activateLink(link)
 		}
 	case term.KeyRune:
 		switch ev.Rune {
@@ -554,35 +604,46 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case '?':
 			p.showHelp = true
 		case 'y':
-			target := p.origBuf.Path()
-			if target == "" {
-				target = p.origBuf.Name()
+			if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
+				target := p.visibleLinks[p.focusedLink].Target
+				p.copyClipboard(target, "copied link: "+target)
+			} else {
+				target := p.origBuf.Path()
+				if target == "" {
+					target = p.origBuf.Name()
+				}
+				p.copyClipboard(target, "copied path: "+filepath.Base(target))
 			}
-			if p.copyOut != nil {
-				_ = term.CopyOSC52(p.copyOut, target)
-			}
-			p.statusMsg = "copied path: " + filepath.Base(target)
 		case 'j':
+			p.focusedLink = -1
 			p.topLine++
 		case 'k':
+			p.focusedLink = -1
 			p.follow = false
 			p.topLine--
 		case ' ':
+			p.focusedLink = -1
 			p.topLine += max(bodyH-1, 1)
 		case 'b':
+			p.focusedLink = -1
 			p.follow = false
 			p.topLine -= max(bodyH-1, 1)
 		case 'g':
+			p.focusedLink = -1
 			p.follow = false
 			p.topLine = 0
 		case 'G':
+			p.focusedLink = -1
 			p.goBottom(bodyH)
 			p.follow = true
 		case 'l':
+			p.focusedLink = -1
 			p.cfg.LineNumbers = !p.cfg.LineNumbers
 		case 'w':
+			p.focusedLink = -1
 			p.cfg.Wrap = !p.cfg.Wrap
 		case 'r':
+			p.focusedLink = -1
 			p.reloadFromDisk(bodyH)
 		case '/':
 			p.mode = modeSearch
@@ -591,10 +652,12 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			p.mode = modeFilter
 			p.promptBuf = p.filterQuery
 		case 'n':
+			p.focusedLink = -1
 			if p.searchQuery != "" && !p.jumpMatch(1) {
 				p.statusMsg = "pattern not found"
 			}
 		case 'N':
+			p.focusedLink = -1
 			if p.searchQuery != "" && !p.jumpMatch(-1) {
 				p.statusMsg = "pattern not found"
 			}
@@ -635,17 +698,35 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	return Result{}, false
 }
 
+func (p *Pager) copyClipboard(text, okMsg string) {
+	if p.copyOut != nil {
+		if err := term.CopyOSC52(p.copyOut, text); err != nil {
+			p.statusMsg = "copy failed: " + err.Error()
+			return
+		}
+	}
+	p.statusMsg = okMsg
+}
+
+func (p *Pager) activateLink(link lang.Link) (Result, bool) {
+	if link.External {
+		p.copyClipboard(link.Target, "copied URL: "+link.Target)
+		return Result{}, false
+	}
+	return Result{Action: ActionFollowLink, Link: link, TopLine: p.topLine}, true
+}
+
 func (p *Pager) linkAtRow(mouseY int) (lang.Link, bool) {
-	targetLine := p.realLineIndex(p.topLine + mouseY)
-	for _, l := range p.visibleLinks {
-		if l.Line == targetLine {
-			return l, true
+	for i, r := range p.visibleLinkRows {
+		if r == mouseY && i < len(p.visibleLinks) {
+			return p.visibleLinks[i], true
 		}
 	}
 	return lang.Link{}, false
 }
 
 func (p *Pager) toggleTransform() {
+	p.focusedLink = -1
 	if p.transformed {
 		p.buf = p.origBuf
 		p.transformed = false
@@ -744,8 +825,9 @@ func pagerHelpLines(p *Pager) []string {
 		"f                Filter visible lines",
 		"l / w            Toggle line numbers / word wrap",
 		"r                Reload file from disk",
-		"y                Copy file path (OSC 52)",
-		"Tab / Enter      Focus and follow link",
+		"y                Copy focused link or file path (OSC 52)",
+		"Tab / Shift-Tab  Cycle visible links (Esc clears focus)",
+		"Enter            Open local link or copy URL (OSC 52)",
 		"Home / Ctrl-O    Back or open parent folder",
 	}
 	if tr, ok := p.lang.(lang.Transformer); ok {

@@ -233,11 +233,29 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 
 		switch res.Action {
 		case pager.ActionFollowLink:
-			if target, ok := nav.ResolveLink(curPath, res.Link); ok {
+			target, status := nav.Resolve(curPath, res.Link)
+			switch status {
+			case nav.ResolveOK:
 				history.Push(nav.Frame{Path: curPath, TopLine: res.TopLine})
 				curPath, startLine, anchor = target.Path, 0, target.Anchor
-			} else {
+			case nav.ResolveBlockedNonMD:
+				if err := term.CopyOSC52(tty.Out(), res.Link.Target); err != nil {
+					statusMsg = "copy failed: " + err.Error()
+				} else {
+					statusMsg = "copied non-md link: " + res.Link.Target
+				}
+				startLine = res.TopLine
+			case nav.ResolveBlockedSymlink:
+				debugLog(cfg, "blocked symlink link %q from %s", res.Link.Target, curPath)
+				statusMsg = "link blocked (non-md symlink): " + res.Link.Target
+				startLine = res.TopLine
+			case nav.ResolveNotFound:
 				debugLog(cfg, "unresolved link %q from %s", res.Link.Target, curPath)
+				statusMsg = "link not found: " + res.Link.Target
+				startLine = res.TopLine
+			default:
+				debugLog(cfg, "blocked link %q from %s", res.Link.Target, curPath)
+				statusMsg = "cannot open link: " + res.Link.Target
 				startLine = res.TopLine
 			}
 		case pager.ActionBack:

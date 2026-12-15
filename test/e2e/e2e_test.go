@@ -3,6 +3,7 @@ package e2e
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/jpeg"
@@ -147,23 +148,81 @@ func TestE2ECorePagerOpenScrollSearchQuit(t *testing.T) {
 
 func TestE2EMarkdownLinkNavigation(t *testing.T) {
 	dir := t.TempDir()
+	mustWrite := func(p, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile %s: %v", p, err)
+		}
+	}
+
 	aPath := filepath.Join(dir, "index.md")
 	bPath := filepath.Join(dir, "guide.md")
-	_ = os.WriteFile(aPath, []byte("# Index\n\nOpen [Guide](guide.md#deep-dive)\n"), 0o600)
-	_ = os.WriteFile(bPath, []byte("# Guide\n\n## Deep Dive\nTARGET_CONTENT_HERE\n"), 0o600)
+	mkPath := filepath.Join(dir, "Makefile")
+	dotDirReadme := filepath.Join(dir, "docs.v1", "README.md")
+	evilSym := filepath.Join(dir, "evil.md")
+
+	mustWrite(aPath, "# Index\n\n[Guide](guide.md#deep-dive) [Web](https://example.com) [Make](Makefile) [Sym](evil.md) [DotDir](docs.v1) [Missing](missing.md)\n")
+	mustWrite(bPath, "# Guide\n\n## Deep Dive\nTARGET_CONTENT_HERE\n")
+	mustWrite(mkPath, "all:\n")
+	mustWrite(dotDirReadme, "# Docs V1\nDOT_DIR_README_OK\n")
+	if err := os.Symlink(mkPath, evilSym); err != nil {
+		t.Fatalf("Symlink evil.md: %v", err)
+	}
+
+	wantOSC52 := func(text string) string {
+		return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"
+	}
 
 	s := startPTY(t, "--no-color", aPath)
 	s.waitFor("# Index", 2*time.Second)
 
-	// Tab focuses the markdown link, Enter follows it
+	// 1. Tab focuses the first markdown link, Enter follows it
 	s.send("\t")
-	time.Sleep(50 * time.Millisecond)
+	s.waitFor("link [1/6]: guide.md#deep-dive", 2*time.Second)
 	s.send("\r")
 	s.waitFor("TARGET_CONTENT_HERE", 2*time.Second)
 
-	// Ctrl-O goes back to index.md, then q quits
+	// Ctrl-O goes back to index.md
 	s.send("\x0f")
-	s.waitFor("# Index", 2*time.Second)
+	s.waitFor("index.md", 2*time.Second)
+
+	// 2. Tab twice to focus external URL, Enter copies exact OSC 52 payload without leaving index.md
+	s.send("\t\t")
+	s.waitFor("url [2/6]: https://example.com", 2*time.Second)
+	s.send("\r")
+	s.waitFor("copied URL: https://example.com", 2*time.Second)
+	s.waitFor(wantOSC52("https://example.com"), 2*time.Second)
+
+	// 3. Tab to extensionless non-md local link (Makefile), Enter copies via OSC 52 instead of opening
+	s.send("\t")
+	s.waitFor("link [3/6]: Makefile", 2*time.Second)
+	s.send("\r")
+	s.waitFor("copied non-md link: Makefile", 2*time.Second)
+	s.waitFor(wantOSC52("Makefile"), 2*time.Second)
+
+	// 4. Symlink evil.md -> Makefile is rejected with an explicit symlink error
+	s.send("\t\t\t\t")
+	s.waitFor("link [4/6]: evil.md", 2*time.Second)
+	s.send("\r")
+	s.waitFor("link blocked (non-md symlink): evil.md", 2*time.Second)
+
+	// 5. Directory with dot in name (docs.v1) opens docs.v1/README.md
+	s.send("\t\t\t\t\t")
+	s.waitFor("link [5/6]: docs.v1", 2*time.Second)
+	s.send("\r")
+	s.waitFor("DOT_DIR_README_OK", 2*time.Second)
+	s.send("\x0f")
+	s.waitFor("index.md", 2*time.Second)
+
+	// 6. Missing .md link reports link not found
+	s.send("\t\t\t\t\t\t")
+	s.waitFor("link [6/6]: missing.md", 2*time.Second)
+	s.send("\r")
+	s.waitFor("link not found: missing.md", 2*time.Second)
+
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }
