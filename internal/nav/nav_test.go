@@ -40,9 +40,9 @@ func TestResolveMarkdownAndGoImports(t *testing.T) {
 	_ = os.WriteFile(docB, []byte("# Intro\n\n## Deep Dive\n"), 0o600)
 
 	// Markdown relative + anchor
-	res, ok := ResolveLink(docA, lang.Link{Target: "b.md#deep-dive"})
-	if !ok || res.Path != docB || res.Anchor != "deep-dive" {
-		t.Fatalf("unexpected md resolve: %+v %v", res, ok)
+	res, st := Resolve(docA, lang.Link{Target: "b.md#deep-dive"})
+	if st != ResolveOK || res.Path != docB || res.Anchor != "deep-dive" {
+		t.Fatalf("unexpected md resolve: %+v %v", res, st)
 	}
 
 	buf := buffer.FromBytes("b.md", []byte("# Intro\n\n## Deep Dive\nhello\n"))
@@ -52,9 +52,9 @@ func TestResolveMarkdownAndGoImports(t *testing.T) {
 
 	// Go module import resolution
 	mainFile := filepath.Join(dir, "main.go")
-	resGo, ok := ResolveLink(mainFile, lang.Link{Target: "go:example.com/demo/pkg/foo"})
-	if !ok || resGo.Path != fooFile {
-		t.Errorf("unexpected Go import resolve: %+v %v", resGo, ok)
+	resGo, stGo := Resolve(mainFile, lang.Link{Target: "go:example.com/demo/pkg/foo"})
+	if stGo != ResolveOK || resGo.Path != fooFile {
+		t.Errorf("unexpected Go import resolve: %+v %v", resGo, stGo)
 	}
 }
 

@@ -234,17 +234,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		if selected >= len(view) {
 			selected = max(len(view)-1, 0)
 		}
-		margin := min(4, max((bodyH-1)/2, 0))
-		if len(view) <= bodyH {
-			top = 0
-		} else {
-			if selected < top+margin {
-				top = max(selected-margin, 0)
-			}
-			if selected >= top+bodyH-margin {
-				top = min(selected-bodyH+margin+1, len(view)-bodyH)
-			}
-		}
+		top = term.ClampScrolloff(selected, top, len(view), bodyH, 4)
 
 		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()

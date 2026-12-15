@@ -194,16 +194,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			viewBuf = origBuf
-			if origBuf.IsBinary() {
-				viewBuf = buffer.FromBytes(curPath+" [hex]", hex.Dump(origBuf.Bytes()))
-			} else {
-				var firstLine []byte
-				if origBuf.LineCount() > 0 {
-					firstLine = origBuf.Line(0)
-				}
-				language = reg.Detect(curPath, firstLine)
-			}
+			viewBuf, language = prepareTextOrHex(curPath, origBuf, reg)
 		}
 
 		if anchor != "" {
@@ -410,17 +401,18 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 			return err
 		}
 	}
-	buf := buffer.FromBytes(name, data)
-	var language lang.Language = lang.Plain{}
-	if buf.IsBinary() {
-		buf = buffer.FromBytes(name+" [hex]", hex.Dump(data))
-	} else {
-		var firstLine []byte
-		if buf.LineCount() > 0 {
-			firstLine = buf.Line(0)
-		}
-		language = reg.Detect(name, firstLine)
-	}
+	buf, language := prepareTextOrHex(name, buffer.FromBytes(name, data), reg)
 	_, err := pager.New(buf, language, cfg, pager.Options{CanBack: true}).Run(tty)
 	return err
+}
+
+func prepareTextOrHex(name string, buf *buffer.Buffer, reg *lang.Registry) (*buffer.Buffer, lang.Language) {
+	if buf.IsBinary() {
+		return buffer.FromBytes(name+" [hex]", hex.Dump(buf.Bytes())), lang.Plain{}
+	}
+	var firstLine []byte
+	if buf.LineCount() > 0 {
+		firstLine = buf.Line(0)
+	}
+	return buf, reg.Detect(name, firstLine)
 }

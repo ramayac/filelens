@@ -147,14 +147,13 @@ func (Language) FindLinks(line []byte, lineNum int) []lang.Link {
 			}
 			target := strings.TrimSpace(string(line[valStart : valStart+endRel]))
 			if target != "" {
-				ext := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:")
 				links = append(links, lang.Link{
 					Line:     lineNum,
 					Start:    valStart,
 					End:      valStart + endRel,
 					Label:    target,
 					Target:   target,
-					External: ext,
+					External: lang.HasURIScheme(target),
 				})
 			}
 			offset = valStart + endRel + 1

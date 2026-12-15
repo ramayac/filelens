@@ -86,17 +86,11 @@ const (
 	ResolveBlockedScheme
 )
 
-// ResolveLink resolves Markdown, HTML, and Go import links relative to currentPath.
+// Resolve resolves a link relative to currentPath and returns a typed ResolveStatus
+// explaining why resolution succeeded or was rejected.
 // When currentPath is a Markdown file, resolution is strictly limited to same-file
 // #heading anchors, local regular Markdown files (.md/.markdown/.mdx), and
 // directories containing README.md.
-func ResolveLink(currentPath string, link lang.Link) (ResolvedTarget, bool) {
-	res, status := Resolve(currentPath, link)
-	return res, status == ResolveOK
-}
-
-// Resolve resolves a link relative to currentPath and returns a typed ResolveStatus
-// explaining why resolution succeeded or was rejected.
 func Resolve(currentPath string, link lang.Link) (ResolvedTarget, ResolveStatus) {
 	if link.External || link.Target == "" {
 		return ResolvedTarget{}, ResolveBlockedScheme

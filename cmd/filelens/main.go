@@ -13,7 +13,6 @@ import (
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/epub"
 	"github.com/ramayac/filelens/internal/guard"
-	"github.com/ramayac/filelens/internal/hex"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/all"
@@ -256,14 +255,7 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 }
 
 func emitBuffer(buf *buffer.Buffer, cfg config.Config, reg *lang.Registry) int {
-	if buf.IsBinary() {
-		buf = buffer.FromBytes(buf.Name(), hex.Dump(buf.Bytes()))
-	}
-	var firstLine []byte
-	if buf.LineCount() > 0 {
-		firstLine = buf.Line(0)
-	}
-	language := reg.Detect(buf.Name(), firstLine)
+	buf, language := prepareTextOrHex(buf.Name(), buf, reg)
 
 	if tr, ok := language.(lang.Transformer); ok && buf.Size() <= guard.MaxTransformBytes {
 		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
