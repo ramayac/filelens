@@ -69,10 +69,7 @@ import (
 	"encoding/ascii85"
 	"fmt"
 	"io"
-	"io/ioutil"
-	"os"
 	"sort"
-	"strconv"
 )
 
 // A Reader is a single PDF file open for reading.
@@ -91,26 +88,6 @@ type xref struct {
 	inStream bool
 	stream   objptr
 	offset   int64
-}
-
-func (r *Reader) errorf(format string, args ...interface{}) {
-	panic(fmt.Errorf(format, args...))
-}
-
-// Open opens a file for reading.
-func Open(file string) (*Reader, error) {
-	// TODO: Deal with closing file.
-	f, err := os.Open(file)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return NewReader(f, fi.Size())
 }
 
 // NewReader opens a file for reading, using the data in f with the given total size.
@@ -215,12 +192,12 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	}
 	obj, ok := obj1.(objdef)
 	if !ok {
-		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: cross-reference table not found: %v", objfmt(obj1))
+		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: cross-reference table not found: %v", obj1)
 	}
 	strmptr := obj.ptr
 	strm, ok := obj.obj.(stream)
 	if !ok {
-		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: cross-reference table not found: %v", objfmt(obj))
+		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: cross-reference table not found: %v", obj)
 	}
 	if strm.hdr["Type"] != name("XRef") {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref stream does not have type XRef")
@@ -248,11 +225,11 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		}
 		obj, ok := obj1.(objdef)
 		if !ok {
-			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream not found: %v", objfmt(obj1))
+			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream not found: %v", obj1)
 		}
 		prevstrm, ok := obj.obj.(stream)
 		if !ok {
-			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream not found: %v", objfmt(obj))
+			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream not found: %v", obj)
 		}
 		prevoff = prevstrm.hdr["Prev"]
 		prev := Value{r, objptr{}, prevstrm}
@@ -280,7 +257,7 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 		index = array{int64(0), size}
 	}
 	if len(index)%2 != 0 {
-		return nil, fmt.Errorf("invalid Index array %v", objfmt(index))
+		return nil, fmt.Errorf("invalid Index array %v", index)
 	}
 	ww, ok := strm.hdr["W"].(array)
 	if !ok {
@@ -291,12 +268,12 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 	for _, x := range ww {
 		i, ok := x.(int64)
 		if !ok || int64(int(i)) != i {
-			return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+			return nil, fmt.Errorf("invalid W array %v", ww)
 		}
 		w = append(w, int(i))
 	}
 	if len(w) < 3 {
-		return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+		return nil, fmt.Errorf("invalid W array %v", ww)
 	}
 
 	v := Value{r, objptr{}, strm}
@@ -310,7 +287,7 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 		start, ok1 := index[0].(int64)
 		n, ok2 := index[1].(int64)
 		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("malformed Index pair %v %v %T %T", objfmt(index[0]), objfmt(index[1]), index[0], index[1])
+			return nil, fmt.Errorf("malformed Index pair %v %v %T %T", index[0], index[1], index[0], index[1])
 		}
 		index = index[2:]
 		for i := 0; i < int(n); i++ {
@@ -512,100 +489,11 @@ func (v Value) Kind() ValueKind {
 	}
 }
 
-// String returns a textual representation of the value v.
-// Note that String is not the accessor for values with Kind() == String.
-// To access such values, see RawString, Text, and TextFromUTF16.
-func (v Value) String() string {
-	return objfmt(v.data)
-}
-
-func objfmt(x interface{}) string {
-	switch x := x.(type) {
-	default:
-		return fmt.Sprint(x)
-	case string:
-		if isPDFDocEncoded(x) {
-			return strconv.Quote(pdfDocDecode(x))
-		}
-		if isUTF16(x) {
-			return strconv.Quote(utf16Decode(x[2:]))
-		}
-		return strconv.Quote(x)
-	case name:
-		return "/" + string(x)
-	case dict:
-		var keys []string
-		for k := range x {
-			keys = append(keys, string(k))
-		}
-		sort.Strings(keys)
-		var buf bytes.Buffer
-		buf.WriteString("<<")
-		for i, k := range keys {
-			elem := x[name(k)]
-			if i > 0 {
-				buf.WriteString(" ")
-			}
-			buf.WriteString("/")
-			buf.WriteString(k)
-			buf.WriteString(" ")
-			buf.WriteString(objfmt(elem))
-		}
-		buf.WriteString(">>")
-		return buf.String()
-
-	case array:
-		var buf bytes.Buffer
-		buf.WriteString("[")
-		for i, elem := range x {
-			if i > 0 {
-				buf.WriteString(" ")
-			}
-			buf.WriteString(objfmt(elem))
-		}
-		buf.WriteString("]")
-		return buf.String()
-
-	case stream:
-		return fmt.Sprintf("%v@%d", objfmt(x.hdr), x.offset)
-
-	case objptr:
-		return fmt.Sprintf("%d %d R", x.id, x.gen)
-
-	case objdef:
-		return fmt.Sprintf("{%d %d obj}%v", x.ptr.id, x.ptr.gen, objfmt(x.obj))
-	}
-}
-
-// Bool returns v's boolean value.
-// If v.Kind() != Bool, Bool returns false.
-func (v Value) Bool() bool {
-	x, ok := v.data.(bool)
-	if !ok {
-		return false
-	}
-	return x
-}
-
 // Int64 returns v's int64 value.
 // If v.Kind() != Int64, Int64 returns 0.
 func (v Value) Int64() int64 {
 	x, ok := v.data.(int64)
 	if !ok {
-		return 0
-	}
-	return x
-}
-
-// Float64 returns v's float64 value, converting from integer if necessary.
-// If v.Kind() != Float64 and v.Kind() != Int64, Float64 returns 0.
-func (v Value) Float64() float64 {
-	x, ok := v.data.(float64)
-	if !ok {
-		x, ok := v.data.(int64)
-		if ok {
-			return float64(x)
-		}
 		return 0
 	}
 	return x
@@ -636,24 +524,6 @@ func (v Value) Text() string {
 		return utf16Decode(x[2:])
 	}
 	return x
-}
-
-// TextFromUTF16 returns v's string value interpreted as big-endian UTF-16
-// and then converted to UTF-8.
-// If v.Kind() != String or if the data is not valid UTF-16, TextFromUTF16 returns
-// the empty string.
-func (v Value) TextFromUTF16() string {
-	x, ok := v.data.(string)
-	if !ok {
-		return ""
-	}
-	if len(x)%2 == 1 {
-		return ""
-	}
-	if x == "" {
-		return ""
-	}
-	return utf16Decode(x)
 }
 
 // Name returns v's name value.
@@ -853,7 +723,7 @@ func (v Value) Reader() io.ReadCloser {
 		}
 	}
 
-	return ioutil.NopCloser(rd)
+	return io.NopCloser(rd)
 }
 
 func applyFilter(rd io.Reader, name string, param Value) io.Reader {
@@ -931,7 +801,7 @@ func (r *Reader) initEncrypt(password string) error {
 	// See PDF 32000-1:2008, §7.6.
 	encrypt, _ := r.resolve(objptr{}, r.trailer["Encrypt"]).data.(dict)
 	if encrypt["Filter"] != name("Standard") {
-		return fmt.Errorf("unsupported PDF: encryption filter %v", objfmt(encrypt["Filter"]))
+		return fmt.Errorf("unsupported PDF: encryption filter %v", encrypt["Filter"])
 	}
 	n, _ := encrypt["Length"].(int64)
 	if n == 0 {
@@ -942,7 +812,7 @@ func (r *Reader) initEncrypt(password string) error {
 	}
 	V, _ := encrypt["V"].(int64)
 	if V != 1 && V != 2 && (V != 4 || !okayV4(encrypt)) {
-		return fmt.Errorf("unsupported PDF: encryption version V=%d; %v", V, objfmt(encrypt))
+		return fmt.Errorf("unsupported PDF: encryption version V=%d; %v", V, encrypt)
 	}
 
 	ids, ok := r.trailer["ID"].(array)

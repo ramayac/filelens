@@ -354,34 +354,28 @@ func (a semver) less(b semver) bool {
 	return a.pre && !b.pre
 }
 
-func isAlreadyUpToDate(current, tag string) bool {
+func parseVersionPair(current, tag string) (cur, latest semver, ok bool) {
 	if strings.Contains(current, "dirty") {
-		return false
+		return semver{}, semver{}, false
 	}
 	cur, ok1 := parseSemver(buildSuffix.ReplaceAllString(current, ""))
 	latest, ok2 := parseSemver(tag)
-	return ok1 && ok2 && cur == latest
+	return cur, latest, ok1 && ok2
+}
+
+func isAlreadyUpToDate(current, tag string) bool {
+	cur, latest, ok := parseVersionPair(current, tag)
+	return ok && cur == latest
 }
 
 func checkNotDowngrade(current, tag string) error {
-	if strings.Contains(current, "dirty") {
-		return nil
-	}
-	cur, ok := parseSemver(buildSuffix.ReplaceAllString(current, ""))
-	if !ok {
-		return nil
-	}
-	latest, ok := parseSemver(tag)
-	if !ok {
-		return nil
-	}
-	if latest.less(cur) {
+	if cur, latest, ok := parseVersionPair(current, tag); ok && latest.less(cur) {
 		return fmt.Errorf("latest release %s is lower than the running version %s (downgrade refused)", tag, current)
 	}
 	return nil
 }
 
-func newAssetRequest(url, token string) (*http.Request, error) {
+func openAssetStream(url, token string) (io.ReadCloser, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -391,23 +385,24 @@ func newAssetRequest(url, token string) (*http.Request, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/octet-stream")
 	}
-	return req, nil
-}
-
-func downloadBytes(url, token string) ([]byte, error) {
-	req, err := newAssetRequest(url, token)
-	if err != nil {
-		return nil, err
-	}
 	resp, err := upgradeHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("status: %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize+1))
+	return resp.Body, nil
+}
+
+func downloadBytes(url, token string) ([]byte, error) {
+	body, err := openAssetStream(url, token)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(body, maxDownloadSize+1))
 	if err != nil {
 		return nil, err
 	}
@@ -418,18 +413,11 @@ func downloadBytes(url, token string) ([]byte, error) {
 }
 
 func downloadToTempFile(url, token string) (tmpPath string, sha256Hex string, err error) {
-	req, err := newAssetRequest(url, token)
+	body, err := openAssetStream(url, token)
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := upgradeHTTPClient.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("status: %d", resp.StatusCode)
-	}
+	defer func() { _ = body.Close() }()
 	tmp, err := os.CreateTemp("", "filelens-asset-*")
 	if err != nil {
 		return "", "", err
@@ -444,7 +432,7 @@ func downloadToTempFile(url, token string) (tmpPath string, sha256Hex string, er
 	}()
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxDownloadSize+1))
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, maxDownloadSize+1))
 	if err != nil {
 		return "", "", err
 	}

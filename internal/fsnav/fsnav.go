@@ -342,25 +342,14 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		dst := scr.Buf()
 
 		// Header
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		truncTag := ""
 		if truncated {
 			truncTag = " [truncated]"
 		}
 		suffix := fmt.Sprintf(" (%d items)%s [sort:%s]", len(view), truncTag, sortBy)
 		pathBudget := max(w-len(suffix)-7, 10)
-		displayDir := term.ShortPath(curDir, pathBudget)
-		hdr := fmt.Sprintf(" DIR: %s%s", displayDir, suffix)
-		hdrCut, used := term.SliceCols(hdr, 0, w)
-		dst.WriteString(hdrCut)
-		if used < w {
-			dst.WriteString(strings.Repeat(" ", w-used))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		hdr := fmt.Sprintf(" DIR: %s%s", term.ShortPath(curDir, pathBudget), suffix)
+		term.WriteBar(dst, hdr, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString("\r\n")
 
 		// Rows
@@ -369,19 +358,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			if filter != "" {
 				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
 			}
-			for row := 0; row < bodyH; row++ {
-				if row == bodyH/2 {
-					if !cfg.NoColor {
-						dst.WriteString("\x1b[38;5;244m")
-					}
-					cut, _ := term.SliceCols(emptyMsg, 0, w)
-					dst.WriteString(cut)
-					if !cfg.NoColor {
-						dst.WriteString(term.Reset)
-					}
-				}
-				dst.WriteString(term.ClearEOL + "\r\n")
-			}
+			term.WriteEmptyBody(dst, emptyMsg, w, bodyH, cfg.NoColor)
 		} else {
 			for row := 0; row < bodyH; row++ {
 				idx := top + row
@@ -451,23 +428,13 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		}
 
 		// Footer
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		footer := " ?:help  Enter/→:open  Home/u/←:parent  i:info  y:copy  /:filter  s:sort  .:hidden  q:quit"
 		if filtering {
 			footer = "/" + filter + "_"
 		} else if statusMsg != "" {
 			footer = " " + statusMsg
 		}
-		fCut, fUsed := term.SliceCols(footer, 0, w)
-		dst.WriteString(fCut)
-		if fUsed < w {
-			dst.WriteString(strings.Repeat(" ", w-fUsed))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, footer, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString(term.ClearEOL)
 
 		if showHelp {

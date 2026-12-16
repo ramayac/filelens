@@ -8,6 +8,10 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2026-12-16] ingest | Document code-reduction experiment insights and lessons
+
+- Added Lesson 11 (code-reduction experiment insights on vendored `gopdf` surface area, embedding `*code.Language`, shared TUI helpers, and binary-size vs. source-size effects) to `wiki/incidents/lessons-learned.md`.
+
 ## [2026-12-15] ingest | Document Go patch-tracking lesson for CI govulncheck
 
 - Added Incident 10 (`govulncheck` failing on stale cached Go patch version in CI) to `wiki/incidents/lessons-learned.md`, documenting why `actions/setup-go` needs `go-version: "1.27.x"` together with `check-latest: true`.

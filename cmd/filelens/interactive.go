@@ -42,6 +42,16 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		return false
 	}
 
+	extractMetaLines := func(p string, raw []byte) []string {
+		if mi, err := meta.Extract(p, raw, reg); err == nil {
+			return meta.FormatLines(mi)
+		}
+		return nil
+	}
+	finishBrowse := func(act nav.BrowseAction) bool {
+		return handleBrowseAction(&curPath, &startLine, &anchor, act) || popOrExit(curPath, 0)
+	}
+
 	prevPath := ""
 	for {
 		debugLog(cfg, "opening %s (line=%d anchor=%q browse=%v)", curPath, startLine, anchor, cfg.Browse)
@@ -51,13 +61,9 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		// 0. Directory target -> read-only directory browser (auto-enables Browse Mode)
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
-			metaFn := func(p string) []string {
-				if mi, err := meta.Extract(p, nil, reg); err == nil {
-					return meta.FormatLines(mi)
-				}
-				return nil
-			}
-			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, metaFn)
+			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, func(p string) []string {
+				return extractMetaLines(p, nil)
+			})
 			if err != nil {
 				return err
 			}
@@ -89,10 +95,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			if handleBrowseAction(&curPath, &startLine, &anchor, act) {
-				continue
-			}
-			if popOrExit(curPath, 0) {
+			if finishBrowse(act) {
 				continue
 			}
 			return nil
@@ -112,10 +115,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			if handleBrowseAction(&curPath, &startLine, &anchor, act) {
-				continue
-			}
-			if popOrExit(curPath, 0) {
+			if finishBrowse(act) {
 				continue
 			}
 			return nil
@@ -127,18 +127,11 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if err != nil {
 				return err
 			}
-			var metaLines []string
-			if mi, err := meta.Extract(curPath, raw, reg); err == nil {
-				metaLines = meta.FormatLines(mi)
-			}
-			act, err := imageview.Run(tty, curPath, raw, metaLines, cfg)
+			act, err := imageview.Run(tty, curPath, raw, extractMetaLines(curPath, raw), cfg)
 			if err != nil {
 				return err
 			}
-			if handleBrowseAction(&curPath, &startLine, &anchor, act) {
-				continue
-			}
-			if popOrExit(curPath, 0) {
+			if finishBrowse(act) {
 				continue
 			}
 			return nil
@@ -277,13 +270,9 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			handleBrowseAction(&curPath, &startLine, &anchor, nav.BrowseParentDir)
 		case pager.ActionToggleVisual:
 			if epubBook != nil && len(epubBook.CoverData) > 0 {
-				var metaLines []string
-				if mi, err := meta.Extract(curPath, nil, reg); err == nil {
-					metaLines = meta.FormatLines(mi)
-				}
 				covCfg := cfg
 				covCfg.Browse = false
-				_, _ = imageview.Run(tty, filepath.Base(curPath)+" [cover]", epubBook.CoverData, metaLines, covCfg)
+				_, _ = imageview.Run(tty, filepath.Base(curPath)+" [cover]", epubBook.CoverData, extractMetaLines(curPath, nil), covCfg)
 				startLine = res.TopLine
 				continue
 			}
@@ -316,13 +305,12 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 
 func handleBrowseAction(curPath *string, startLine *int, anchor *string, act nav.BrowseAction) bool {
 	switch act {
-	case nav.BrowsePrevSibling:
-		if next, _, _, ok := fsnav.StepSibling(*curPath, -1, false); ok {
-			*curPath, *startLine, *anchor = next, 0, ""
-			return true
+	case nav.BrowsePrevSibling, nav.BrowseNextSibling:
+		delta := +1
+		if act == nav.BrowsePrevSibling {
+			delta = -1
 		}
-	case nav.BrowseNextSibling:
-		if next, _, _, ok := fsnav.StepSibling(*curPath, +1, false); ok {
+		if next, _, _, ok := fsnav.StepSibling(*curPath, delta, false); ok {
 			*curPath, *startLine, *anchor = next, 0, ""
 			return true
 		}

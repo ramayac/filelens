@@ -228,12 +228,37 @@ func ClampScrolloff(selected, top, total, bodyH, scrolloff int) int {
 	if selected >= top+bodyH-margin {
 		top = selected - bodyH + margin + 1
 	}
-	maxTop := max(total-bodyH, 0)
-	if top > maxTop {
-		top = maxTop
+	return max(min(top, max(total-bodyH, 0)), 0)
+}
+
+// WriteBar writes a single full-width styled header/footer bar into dst.
+func WriteBar(dst *bytes.Buffer, text string, w int, style string, noColor bool) {
+	if !noColor {
+		dst.WriteString(style)
 	}
-	if top < 0 {
-		top = 0
+	cut, used := SliceCols(text, 0, w)
+	dst.WriteString(cut)
+	if used < w {
+		dst.WriteString(strings.Repeat(" ", w-used))
 	}
-	return top
+	if !noColor {
+		dst.WriteString(Reset)
+	}
+}
+
+// WriteEmptyBody renders a centered dim message across bodyH terminal rows.
+func WriteEmptyBody(dst *bytes.Buffer, msg string, w, bodyH int, noColor bool) {
+	for row := 0; row < bodyH; row++ {
+		if row == bodyH/2 {
+			if !noColor {
+				dst.WriteString("\x1b[38;5;244m")
+			}
+			cut, _ := SliceCols(msg, 0, w)
+			dst.WriteString(cut)
+			if !noColor {
+				dst.WriteString(Reset)
+			}
+		}
+		dst.WriteString(ClearEOL + "\r\n")
+	}
 }

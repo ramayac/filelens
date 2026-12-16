@@ -229,19 +229,12 @@ func drawNodeBox(n *mermaidNode) [3]string {
 	}
 	w := utf8.RuneCountInString(lbl) + 2
 	if n.decision {
-		top := "╭" + strings.Repeat("─", w) + "╮"
 		mid := "◇ " + lbl + " ◇"
-		bot := "╰" + strings.Repeat("─", w) + "╯"
-		// Align borders with mid width
-		padW := len([]rune(mid)) - 2
-		top = "╭" + strings.Repeat("─", padW) + "╮"
-		bot = "╰" + strings.Repeat("─", padW) + "╯"
-		return [3]string{top, mid, bot}
+		bar := strings.Repeat("─", utf8.RuneCountInString(mid)-2)
+		return [3]string{"╭" + bar + "╮", mid, "╰" + bar + "╯"}
 	}
-	top := "┌" + strings.Repeat("─", w) + "┐"
-	mid := "│ " + lbl + " │"
-	bot := "└" + strings.Repeat("─", w) + "┘"
-	return [3]string{top, mid, bot}
+	bar := strings.Repeat("─", w)
+	return [3]string{"┌" + bar + "┐", "│ " + lbl + " │", "└" + bar + "┘"}
 }
 
 func parseNodeToken(tok string) mermaidNode {
@@ -278,10 +271,9 @@ func splitEdge(line string) (lhs, label, rhs string, ok bool) {
 		lhs = strings.TrimSpace(line[:idx])
 		rest := strings.TrimSpace(line[idx+len(arrow):])
 		if strings.HasPrefix(rest, "|") {
-			if end := strings.IndexByte(rest[1:], '|'); end >= 0 {
-				label = strings.TrimSpace(rest[1 : 1+end])
-				rhs = strings.TrimSpace(rest[2+end:])
-				return lhs, label, rhs, rhs != ""
+			if lbl, after, ok := strings.Cut(rest[1:], "|"); ok {
+				rhs = strings.TrimSpace(after)
+				return lhs, strings.TrimSpace(lbl), rhs, rhs != ""
 			}
 		}
 		return lhs, "", rest, rest != ""
@@ -331,13 +323,8 @@ func renderSequence(lines []string) (string, bool) {
 			if idx := strings.Index(line, arr.tok); idx > 0 {
 				from := strings.TrimSpace(line[:idx])
 				rest := line[idx+len(arr.tok):]
-				to, msg := rest, ""
-				if colon := strings.IndexByte(rest, ':'); colon >= 0 {
-					to = strings.TrimSpace(rest[:colon])
-					msg = strings.TrimSpace(rest[colon+1:])
-				} else {
-					to = strings.TrimSpace(rest)
-				}
+				rawTo, rawMsg, _ := strings.Cut(rest, ":")
+				to, msg := strings.TrimSpace(rawTo), strings.TrimSpace(rawMsg)
 				if from != "" && to != "" {
 					addPart(from, from)
 					addPart(to, to)
@@ -366,32 +353,16 @@ func renderSequence(lines []string) (string, bool) {
 		if len(lbl) > colW-4 {
 			lbl = lbl[:colW-7] + "..."
 		}
-		bw := len([]rune(lbl)) + 2
-		padR := max(colW-(bw+2), 1)
-		padStr := strings.Repeat(" ", padR)
+		bw := utf8.RuneCountInString(lbl) + 2
+		padStr := strings.Repeat(" ", max(colW-(bw+2), 1))
 		bar := strings.Repeat("─", bw)
-		topRow.WriteString("┌")
-		topRow.WriteString(bar)
-		topRow.WriteString("┐")
-		topRow.WriteString(padStr)
-		midRow.WriteString("│ ")
-		midRow.WriteString(lbl)
-		midRow.WriteString(" │")
-		midRow.WriteString(padStr)
-		botRow.WriteString("└")
-		botRow.WriteString(bar)
-		botRow.WriteString("┘")
-		botRow.WriteString(padStr)
+		topRow.WriteString("┌" + bar + "┐" + padStr)
+		midRow.WriteString("│ " + lbl + " │" + padStr)
+		botRow.WriteString("└" + bar + "┘" + padStr)
 	}
-	b.WriteString("  ")
-	b.WriteString(strings.TrimRight(topRow.String(), " "))
-	b.WriteByte('\n')
-	b.WriteString("  ")
-	b.WriteString(strings.TrimRight(midRow.String(), " "))
-	b.WriteByte('\n')
-	b.WriteString("  ")
-	b.WriteString(strings.TrimRight(botRow.String(), " "))
-	b.WriteByte('\n')
+	for _, row := range []*strings.Builder{&topRow, &midRow, &botRow} {
+		b.WriteString("  " + strings.TrimRight(row.String(), " ") + "\n")
+	}
 
 	totalW := len(participants) * colW
 	center := func(idx int) int { return idx*colW + 4 }

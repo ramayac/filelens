@@ -11,8 +11,9 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -138,9 +139,7 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 			if doc.Version != "" {
 				info.Properties["pdf_version"] = doc.Version
 			}
-			for k, v := range doc.Tags {
-				info.Tags[k] = v
-			}
+			maps.Copy(info.Tags, doc.Tags)
 			return info, nil
 		}
 	}
@@ -167,9 +166,7 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 			if len(ai.CoverData) > 0 {
 				info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", ai.CoverMIME, archive.HumanSize(uint64(len(ai.CoverData))))
 			}
-			for k, v := range ai.Tags {
-				info.Tags[k] = v
-			}
+			maps.Copy(info.Tags, ai.Tags)
 			return info, nil
 		}
 	}
@@ -189,9 +186,7 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 			if len(book.CoverData) > 0 {
 				info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", book.CoverMIME, archive.HumanSize(uint64(len(book.CoverData))))
 			}
-			for k, v := range book.Tags {
-				info.Tags[k] = v
-			}
+			maps.Copy(info.Tags, book.Tags)
 			return info, nil
 		}
 	}
@@ -456,11 +451,8 @@ func FormatTable(w io.Writer, info *Info, noColor bool) error {
 	if info.ModTime != "" {
 		fmt.Fprintf(w, "%s %s\n", keyFmt("Modified"), info.ModTime)
 	}
-	if len(info.Properties) > 0 {
-		keys := sortedKeys(info.Properties)
-		for _, k := range keys {
-			fmt.Fprintf(w, "%s %s\n", keyFmt(k), info.Properties[k])
-		}
+	for _, k := range slices.Sorted(maps.Keys(info.Properties)) {
+		fmt.Fprintf(w, "%s %s\n", keyFmt(k), info.Properties[k])
 	}
 	if len(info.Tags) > 0 {
 		if noColor {
@@ -468,8 +460,7 @@ func FormatTable(w io.Writer, info *Info, noColor bool) error {
 		} else {
 			fmt.Fprintln(w, "\x1b[1;38;5;214m── Tags ──\x1b[0m")
 		}
-		keys := sortedKeys(info.Tags)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(info.Tags)) {
 			fmt.Fprintf(w, "%s %s\n", keyFmt(k), info.Tags[k])
 		}
 	}
@@ -513,13 +504,4 @@ func isoMetaInfo(path string, fileSize int64, modTime string, listing *archive.L
 		info.Properties["truncated"] = "true"
 	}
 	return info
-}
-
-func sortedKeys(m map[string]string) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
 }

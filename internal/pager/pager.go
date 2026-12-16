@@ -337,11 +337,7 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			} else if p.topLine+bodyH >= total {
 				posLabel = "Bot"
 			} else {
-				pct := ((p.topLine + bodyH) * 100) / total
-				if pct > 100 {
-					pct = 100
-				}
-				posLabel = fmt.Sprintf("%d%%", pct)
+				posLabel = fmt.Sprintf("%d%%", min(((p.topLine+bodyH)*100)/total, 100))
 			}
 		}
 		right := fmt.Sprintf(" %s | %d/%d (%s) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, posLabel)
@@ -388,13 +384,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			leftBudget := w - term.DisplayWidth(rightPlain) - term.DisplayWidth(p.lang.Name()) - 3 - extraCaps
 			if leftBudget > 4 {
 				leftTrim, used := term.SliceCols(status, 0, leftBudget)
-				pad := leftBudget - used
-				if pad < 0 {
-					pad = 0
-				}
 				dst.WriteString(modePill)
 				dst.WriteString(leftTrim)
-				dst.WriteString(strings.Repeat(" ", pad))
+				dst.WriteString(strings.Repeat(" ", max(leftBudget-used, 0)))
 				dst.WriteString(rightStyled)
 				dst.WriteString(term.Reset)
 				dst.WriteString(term.ClearEOL)
@@ -406,22 +398,11 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			status, _ = term.SliceCols(status, 0, w)
 		} else {
 			leftTrim, used := term.SliceCols(status, 0, leftW)
-			pad := leftW - used
-			if pad < 0 {
-				pad = 0
-			}
-			status = leftTrim + strings.Repeat(" ", pad) + right
+			status = leftTrim + strings.Repeat(" ", max(leftW-used, 0)) + right
 		}
 	}
 
-	finalStatus, used := term.SliceCols(status, 0, w)
-	dst.WriteString(finalStatus)
-	if used < w {
-		dst.WriteString(strings.Repeat(" ", w-used))
-	}
-	if !p.cfg.NoColor {
-		dst.WriteString(term.Reset)
-	}
+	term.WriteBar(dst, status, w, "", p.cfg.NoColor)
 	dst.WriteString(term.ClearEOL)
 }
 
@@ -481,13 +462,11 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	p.statusMsg = ""
 
 	if p.showHelp {
-		switch ev.Kind {
-		case term.KeyCtrlC:
+		if ev.Kind == term.KeyCtrlC {
 			return Result{Action: ActionQuit, TopLine: p.topLine}, true
-		default:
-			p.showHelp = false
-			return Result{}, false
 		}
+		p.showHelp = false
+		return Result{}, false
 	}
 
 	if p.mode == modeSearch || p.mode == modeFilter {
@@ -562,11 +541,7 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			return Result{Action: ActionPrevSibling, TopLine: p.topLine}, true
 		}
 		p.focusedLink = -1
-		if p.horizCol >= 4 {
-			p.horizCol -= 4
-		} else {
-			p.horizCol = 0
-		}
+		p.horizCol = max(p.horizCol-4, 0)
 	case term.KeyRight:
 		if p.cfg.Browse && p.horizCol == 0 {
 			return Result{Action: ActionNextSibling, TopLine: p.topLine}, true
