@@ -5,8 +5,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -401,12 +402,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 		if len(info.Tags) > 0 {
 			textLines = append(textLines, "")
 			textLines = append(textLines, "── Tags ─────────────────────────")
-			keys := make([]string, 0, len(info.Tags))
-			for k := range info.Tags {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
+			for _, k := range slices.Sorted(maps.Keys(info.Tags)) {
 				textLines = append(textLines, fmt.Sprintf("%-12s %s", k+":", info.Tags[k]))
 			}
 		}
@@ -439,9 +435,6 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 			dst.WriteString(term.ClearEOL + "\r\n")
 		}
 
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		status := fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  y:copy  q:quit", filepath.Base(info.Name), info.Format)
 		if cfg.Browse {
 			status = fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  ◀/▶:sibling  Home/u:dir  y:copy  q:quit", filepath.Base(info.Name), info.Format)
@@ -449,14 +442,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 		if statusMsg != "" {
 			status = " " + statusMsg
 		}
-		cut, used := term.SliceCols(status, 0, w)
-		dst.WriteString(cut)
-		if used < w {
-			dst.WriteString(strings.Repeat(" ", w-used))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
 			term.RenderOverlay(dst, w, h, "Audio Card Help", []string{
 				"y                Copy file path (OSC 52)",
@@ -494,28 +480,11 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 				}
 				continue
 			}
-			switch ev.Kind {
-			case term.KeyCtrlC, term.KeyEsc:
-				return nav.BrowseQuit, nil
-			case term.KeyLeft:
-				if cfg.Browse {
-					return nav.BrowsePrevSibling, nil
-				}
-			case term.KeyRight:
-				if cfg.Browse {
-					return nav.BrowseNextSibling, nil
-				}
-			case term.KeyUp, term.KeyHome:
-				if cfg.Browse {
-					return nav.BrowseParentDir, nil
-				}
-				if ev.Kind == term.KeyHome {
-					return nav.BrowseQuit, nil
-				}
-			case term.KeyRune:
+			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, true); ok {
+				return act, nil
+			}
+			if ev.Kind == term.KeyRune {
 				switch ev.Rune {
-				case 'q':
-					return nav.BrowseQuit, nil
 				case '?':
 					showHelp = true
 					_ = render()
@@ -523,10 +492,6 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 					_ = term.CopyOSC52(tty.Out(), info.Name)
 					statusMsg = "copied path: " + filepath.Base(info.Name)
 					_ = render()
-				case 'u':
-					if cfg.Browse {
-						return nav.BrowseParentDir, nil
-					}
 				}
 			}
 		}

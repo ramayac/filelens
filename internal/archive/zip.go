@@ -241,9 +241,6 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		dst := scr.Buf()
 
 		// Header
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		kind := l.Kind
 		if kind == "" {
 			kind = "ZIP"
@@ -254,14 +251,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		}
 		hdr := fmt.Sprintf(" %s: %s (%d entries, %s -> %s)%s [sort:%s]",
 			kind, filepath.Base(l.Name), len(view), HumanSize(l.TotalRaw), HumanSize(l.TotalCompressed), truncTag, sortBy)
-		hdrCut, used := term.SliceCols(hdr, 0, w)
-		dst.WriteString(hdrCut)
-		if used < w {
-			dst.WriteString(strings.Repeat(" ", w-used))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, hdr, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString("\r\n")
 
 		// Rows
@@ -270,19 +260,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			if filter != "" {
 				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
 			}
-			for row := 0; row < bodyH; row++ {
-				if row == bodyH/2 {
-					if !cfg.NoColor {
-						dst.WriteString("\x1b[38;5;244m")
-					}
-					cut, _ := term.SliceCols(emptyMsg, 0, w)
-					dst.WriteString(cut)
-					if !cfg.NoColor {
-						dst.WriteString(term.Reset)
-					}
-				}
-				dst.WriteString(term.ClearEOL + "\r\n")
-			}
+			term.WriteEmptyBody(dst, emptyMsg, w, bodyH, cfg.NoColor)
 		} else {
 			for row := 0; row < bodyH; row++ {
 				idx := top + row
@@ -328,9 +306,6 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		}
 
 		// Footer
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		footer := " ?:help  Enter:inspect  y:copy  /:filter  s:sort  q:quit"
 		if cfg.Browse {
 			footer = " ?:help  Enter:inspect  ←/→:sibling  Home/u:dir  y:copy  /:filter  s:sort  q:quit"
@@ -340,14 +315,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		} else if statusMsg != "" {
 			footer = " " + statusMsg
 		}
-		fCut, fUsed := term.SliceCols(footer, 0, w)
-		dst.WriteString(fCut)
-		if fUsed < w {
-			dst.WriteString(strings.Repeat(" ", w-fUsed))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, footer, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString(term.ClearEOL)
 		if showHelp {
 			term.RenderOverlay(dst, w, h, "Archive Inspector Help", []string{
@@ -418,22 +386,10 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			continue
 		}
 
+		if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, false); ok {
+			return act, nil
+		}
 		switch ev.Kind {
-		case term.KeyCtrlC, term.KeyEsc:
-			return nav.BrowseQuit, nil
-		case term.KeyHome:
-			if cfg.Browse {
-				return nav.BrowseParentDir, nil
-			}
-			return nav.BrowseQuit, nil
-		case term.KeyLeft:
-			if cfg.Browse {
-				return nav.BrowsePrevSibling, nil
-			}
-		case term.KeyRight:
-			if cfg.Browse {
-				return nav.BrowseNextSibling, nil
-			}
 		case term.KeyUp, term.KeyMouseWheelUp:
 			if selected > 0 {
 				selected--
@@ -460,17 +416,11 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			}
 		case term.KeyRune:
 			switch ev.Rune {
-			case 'q':
-				return nav.BrowseQuit, nil
 			case '?':
 				showHelp = true
 			case 'y':
 				_ = term.CopyOSC52(tty.Out(), l.Name)
 				statusMsg = "copied path: " + filepath.Base(l.Name)
-			case 'u':
-				if cfg.Browse {
-					return nav.BrowseParentDir, nil
-				}
 			case 'j':
 				if selected < len(view)-1 {
 					selected++

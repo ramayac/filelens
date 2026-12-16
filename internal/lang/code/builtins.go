@@ -33,12 +33,12 @@ func Shell() lang.Language {
 		LineComment:     "#",
 		BacktickStrings: true,
 		DollarVars:      true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
 			"case", "esac", "in", "function", "select", "return", "exit", "break", "continue",
 			"export", "local", "readonly", "unset", "shift", "trap", "set", "source", "eval", "exec",
 		),
-		Types: wordSet("echo", "printf", "read", "test", "true", "false", "cd", "pwd", "grep", "awk", "sed", "curl", "git"),
+		Types: WordSet("echo", "printf", "read", "test", "true", "false", "cd", "pwd", "grep", "awk", "sed", "curl", "git"),
 	})
 }
 
@@ -50,12 +50,12 @@ func Python() lang.Language {
 		LineComment:  "#",
 		TripleQuotes: true,
 		AtDirectives: true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"def", "class", "if", "elif", "else", "for", "while", "break", "continue", "pass",
 			"return", "yield", "import", "from", "as", "try", "except", "finally", "raise",
 			"with", "lambda", "and", "or", "not", "in", "is", "async", "await", "global", "nonlocal", "assert", "del", "match", "case",
 		),
-		Types: wordSet(
+		Types: WordSet(
 			"int", "float", "str", "bool", "bytes", "list", "dict", "set", "tuple", "object",
 			"None", "True", "False", "self", "cls", "Exception", "Any", "Optional", "Union",
 		),
@@ -70,14 +70,14 @@ func TypeScript() lang.Language {
 		BlockComment:    true,
 		BacktickStrings: true,
 		AtDirectives:    true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"import", "export", "from", "default", "const", "let", "var", "function", "return",
 			"if", "else", "switch", "case", "for", "while", "do", "break", "continue", "try", "catch", "finally", "throw",
 			"class", "extends", "implements", "interface", "type", "enum", "namespace", "declare", "readonly",
 			"public", "private", "protected", "static", "abstract", "new", "this", "super",
 			"async", "await", "yield", "typeof", "keyof", "infer", "as", "in", "of", "instanceof", "void",
 		),
-		Types: wordSet(
+		Types: WordSet(
 			"string", "number", "boolean", "any", "unknown", "never", "null", "undefined", "true", "false",
 			"Promise", "Array", "Record", "Partial", "Required", "Map", "Set", "Error", "Buffer", "console", "process",
 		),
@@ -92,12 +92,12 @@ func JavaScript() lang.Language {
 		LineComment:     "//",
 		BlockComment:    true,
 		BacktickStrings: true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"import", "export", "from", "default", "const", "let", "var", "function", "return",
 			"if", "else", "switch", "case", "for", "while", "do", "break", "continue", "try", "catch", "finally", "throw",
 			"class", "extends", "new", "this", "super", "async", "await", "yield", "typeof", "in", "of", "instanceof", "delete",
 		),
-		Types: wordSet(
+		Types: WordSet(
 			"null", "undefined", "true", "false", "Promise", "Array", "Object", "Map", "Set", "Error",
 			"Buffer", "console", "process", "module", "require", "window", "document",
 			// p5.js sketch builtins
@@ -114,13 +114,13 @@ func Java() lang.Language {
 		LineComment:  "//",
 		BlockComment: true,
 		AtDirectives: true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"package", "import", "public", "private", "protected", "class", "interface", "enum", "record", "sealed", "permits",
 			"extends", "implements", "static", "final", "abstract", "synchronized", "volatile", "transient", "native",
 			"if", "else", "switch", "case", "default", "for", "while", "do", "break", "continue", "return",
 			"try", "catch", "finally", "throw", "throws", "new", "this", "super", "instanceof", "assert",
 		),
-		Types: wordSet(
+		Types: WordSet(
 			"void", "boolean", "byte", "short", "int", "long", "float", "double", "char", "var",
 			"true", "false", "null", "String", "Object", "Integer", "Long", "List", "Map", "Set", "Optional", "Stream", "System",
 		),
@@ -133,11 +133,11 @@ func Processing() lang.Language {
 		Exts:         []string{".pde"},
 		LineComment:  "//",
 		BlockComment: true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"public", "private", "class", "extends", "implements", "static", "final", "new", "this", "super",
 			"if", "else", "switch", "case", "for", "while", "do", "break", "continue", "return", "import",
 		),
-		Types: wordSet(
+		Types: WordSet(
 			"void", "boolean", "int", "float", "double", "char", "byte", "color", "String", "PVector", "PImage", "PGraphics", "PShape", "PFont",
 			"true", "false", "null", "setup", "draw", "size", "background", "fill", "noFill", "stroke", "noStroke",
 			"rect", "ellipse", "line", "point", "translate", "rotate", "pushMatrix", "popMatrix", "width", "height", "mouseX", "mouseY", "frameCount",
@@ -153,10 +153,10 @@ func Nix() lang.Language {
 		BlockComment: true,
 		NixMultiStr:  true,
 		DollarVars:   true,
-		Keywords: wordSet(
+		Keywords: WordSet(
 			"let", "in", "with", "rec", "inherit", "import", "if", "then", "else", "assert", "or",
 		),
-		Types: wordSet("true", "false", "null", "builtins", "pkgs", "lib", "config", "self", "inputs", "outputs"),
+		Types: WordSet("true", "false", "null", "builtins", "pkgs", "lib", "config", "self", "inputs", "outputs"),
 	})
 }
 
@@ -167,8 +167,8 @@ func RPMSpec() lang.Language {
 		LineComment:   "#",
 		DollarVars:    true,
 		PercentMacros: true,
-		Keywords:      wordSet("if", "then", "else", "fi", "for", "do", "done", "export", "install", "make", "cmake"),
-		Types:         wordSet("true", "false", "noarch", "x86_64", "aarch64"),
+		Keywords:      WordSet("if", "then", "else", "fi", "for", "do", "done", "export", "install", "make", "cmake"),
+		Types:         WordSet("true", "false", "noarch", "x86_64", "aarch64"),
 	})
 }
 

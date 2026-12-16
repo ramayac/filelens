@@ -261,9 +261,6 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
 		}
 
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		b := img.Bounds()
 		hints := "?:help  z:size  m:meta  y:copy  +/-:zoom  q:quit"
 		if cfg.Browse {
@@ -274,14 +271,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		if statusMsg != "" {
 			status = " " + statusMsg
 		}
-		cut, used := term.SliceCols(status, 0, w)
-		dst.WriteString(cut)
-		if used < w {
-			dst.WriteString(strings.Repeat(" ", w-used))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
 			term.RenderOverlay(dst, w, h, "Image Viewer Help", []string{
 				"z                Cycle scale mode (fit, wide, orig)",
@@ -322,37 +312,16 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				}
 				continue
 			}
-			switch ev.Kind {
-			case term.KeyCtrlC, term.KeyEsc:
-				return nav.BrowseQuit, nil
-			case term.KeyLeft:
-				if cfg.Browse {
-					return nav.BrowsePrevSibling, nil
-				}
-			case term.KeyRight:
-				if cfg.Browse {
-					return nav.BrowseNextSibling, nil
-				}
-			case term.KeyUp, term.KeyHome:
-				if cfg.Browse {
-					return nav.BrowseParentDir, nil
-				}
-				if ev.Kind == term.KeyHome {
-					return nav.BrowseQuit, nil
-				}
-			case term.KeyRune:
+			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, true); ok {
+				return act, nil
+			}
+			if ev.Kind == term.KeyRune {
 				switch ev.Rune {
-				case 'q':
-					return nav.BrowseQuit, nil
 				case '?':
 					showHelp = true
 				case 'y':
 					_ = term.CopyOSC52(tty.Out(), name)
 					statusMsg = "copied path: " + filepath.Base(name)
-				case 'u':
-					if cfg.Browse {
-						return nav.BrowseParentDir, nil
-					}
 				case 'm', 'i':
 					showMeta = !showMeta
 				case 'z':

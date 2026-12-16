@@ -10,6 +10,7 @@ import (
 
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/term"
 )
 
 // BrowseAction describes how an interactive viewer (image, audio, archive, PDF visual) exited.
@@ -22,6 +23,39 @@ const (
 	BrowseParentDir
 	BrowseSwitchToText
 )
+
+// MatchBrowseKey maps common quit/browse keys shared by non-pager viewers.
+func MatchBrowseKey(ev term.KeyEvent, browse, upIsParent bool) (BrowseAction, bool) {
+	switch ev.Kind {
+	case term.KeyCtrlC, term.KeyEsc:
+		return BrowseQuit, true
+	case term.KeyLeft:
+		if browse {
+			return BrowsePrevSibling, true
+		}
+	case term.KeyRight:
+		if browse {
+			return BrowseNextSibling, true
+		}
+	case term.KeyHome:
+		if browse {
+			return BrowseParentDir, true
+		}
+		return BrowseQuit, true
+	case term.KeyUp:
+		if upIsParent && browse {
+			return BrowseParentDir, true
+		}
+	case term.KeyRune:
+		if ev.Rune == 'q' {
+			return BrowseQuit, true
+		}
+		if ev.Rune == 'u' && browse {
+			return BrowseParentDir, true
+		}
+	}
+	return BrowseQuit, false
+}
 
 // Frame records a navigation position on the history stack.
 type Frame struct {

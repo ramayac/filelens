@@ -321,9 +321,6 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 			imageview.WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
 		}
 
-		if !cfg.NoColor {
-			dst.WriteString(theme.StatusBar)
-		}
 		hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
 		if cfg.Browse {
 			hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
@@ -332,14 +329,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 		if statusMsg != "" {
 			status = " " + statusMsg
 		}
-		cut, used := term.SliceCols(status, 0, w)
-		dst.WriteString(cut)
-		if used < w {
-			dst.WriteString(strings.Repeat(" ", w-used))
-		}
-		if !cfg.NoColor {
-			dst.WriteString(term.Reset)
-		}
+		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
 			term.RenderOverlay(dst, w, h, "Visual PDF Help", []string{
 				"n / p, j / k     Next / previous page",
@@ -382,9 +372,10 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				}
 				continue
 			}
+			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, false); ok {
+				return act, nil
+			}
 			switch ev.Kind {
-			case term.KeyCtrlC, term.KeyEsc:
-				return nav.BrowseQuit, nil
 			case term.KeyPgDn, term.KeyDown:
 				if curPage < doc.NumPages {
 					curPage++
@@ -393,23 +384,8 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				if curPage > 1 {
 					curPage--
 				}
-			case term.KeyLeft:
-				if cfg.Browse {
-					return nav.BrowsePrevSibling, nil
-				}
-			case term.KeyRight:
-				if cfg.Browse {
-					return nav.BrowseNextSibling, nil
-				}
-			case term.KeyHome:
-				if cfg.Browse {
-					return nav.BrowseParentDir, nil
-				}
-				return nav.BrowseQuit, nil
 			case term.KeyRune:
 				switch ev.Rune {
-				case 'q':
-					return nav.BrowseQuit, nil
 				case '?':
 					showHelp = true
 				case 'y':
@@ -419,10 +395,6 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 					return nav.BrowseSwitchToText, nil
 				case 'z':
 					scaleMode = (scaleMode + 1) % 3
-				case 'u':
-					if cfg.Browse {
-						return nav.BrowseParentDir, nil
-					}
 				case 'n', ' ', 'j':
 					if curPage < doc.NumPages {
 						curPage++

@@ -30,10 +30,6 @@ const (
 	MouseDisable   = "\x1b[?1006l\x1b[?1000l"
 	Reset          = "\x1b[0m"
 	ReverseOn      = "\x1b[7m"
-	ReverseOff     = "\x1b[27m"
-	UnderlineOn    = "\x1b[4m"
-	UnderlineOff   = "\x1b[24m"
-	BoldOn         = "\x1b[1m"
 )
 
 // IsTerminal reports whether f is connected to a TTY.
@@ -202,15 +198,6 @@ func (s *Screen) EndFrame() error {
 // Buf returns the underlying frame buffer for direct writing.
 func (s *Screen) Buf() *bytes.Buffer {
 	return &s.buf
-}
-
-// OSC8 writes an OSC 8 terminal hyperlink wrapping label.
-func OSC8(dst *bytes.Buffer, url, label string) {
-	dst.WriteString("\x1b]8;;")
-	dst.WriteString(url)
-	dst.WriteString("\x1b\\")
-	dst.WriteString(label)
-	dst.WriteString("\x1b]8;;\x1b\\")
 }
 
 // DisplayWidth returns the terminal cell width of s using Unicode grapheme clusters.

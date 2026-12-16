@@ -72,51 +72,30 @@ func (l *Language) Match(filename string, firstLine []byte) bool {
 	return false
 }
 
+var resumeDelims = [...]struct {
+	delim []byte
+	kind  lang.TokenKind
+}{
+	stBlockComment: {[]byte("*/"), lang.TkComment},
+	stTripleDouble: {[]byte(`"""`), lang.TkString},
+	stTripleSingle: {[]byte(`'''`), lang.TkString},
+	stNixMultiStr:  {[]byte(`''`), lang.TkString},
+	stBacktick:     {[]byte("`"), lang.TkString},
+}
+
 func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.Span, lang.State) {
 	n := len(line)
 	i := 0
 
 	// Resume multiline states
-	switch state {
-	case stBlockComment:
-		if end := bytes.Index(line, []byte("*/")); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 2, Kind: lang.TkComment})
-			i = end + 2
+	if int(state) > 0 && int(state) < len(resumeDelims) {
+		r := resumeDelims[state]
+		if end := bytes.Index(line, r.delim); end >= 0 {
+			i = end + len(r.delim)
+			dst = append(dst, lang.Span{Start: 0, End: i, Kind: r.kind})
 			state = stNone
 		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkComment}), stBlockComment
-		}
-	case stTripleDouble:
-		if end := bytes.Index(line, []byte(`"""`)); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 3, Kind: lang.TkString})
-			i = end + 3
-			state = stNone
-		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkString}), stTripleDouble
-		}
-	case stTripleSingle:
-		if end := bytes.Index(line, []byte(`'''`)); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 3, Kind: lang.TkString})
-			i = end + 3
-			state = stNone
-		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkString}), stTripleSingle
-		}
-	case stNixMultiStr:
-		if end := bytes.Index(line, []byte(`''`)); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 2, Kind: lang.TkString})
-			i = end + 2
-			state = stNone
-		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkString}), stNixMultiStr
-		}
-	case stBacktick:
-		if end := bytes.IndexByte(line, '`'); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 1, Kind: lang.TkString})
-			i = end + 1
-			state = stNone
-		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkString}), stBacktick
+			return append(dst, lang.Span{Start: 0, End: n, Kind: r.kind}), state
 		}
 	}
 
@@ -299,7 +278,8 @@ func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]la
 	return dst, state
 }
 
-func wordSet(words ...string) map[string]struct{} {
+// WordSet builds a lookup set from words.
+func WordSet(words ...string) map[string]struct{} {
 	m := make(map[string]struct{}, len(words))
 	for _, w := range words {
 		m[w] = struct{}{}
