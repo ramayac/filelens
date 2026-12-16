@@ -8,9 +8,14 @@ lifecycle: current
 description: "Key bugs, root causes, and permanent engineering rules learned while building FileLens."
 sources:
   - file: internal/term/term.go
+  - file: internal/term/overlay.go
   - file: internal/term/keys.go
+  - file: internal/nav/nav.go
   - file: internal/image/image.go
   - file: internal/pdf/pdf.go
+  - file: internal/pdf/gopdf/page.go
+  - file: internal/lang/code/code.go
+  - file: internal/lang/golang/golang.go
   - file: internal/buffer/buffer.go
   - file: internal/upgrade/upgrade.go
   - file: .github/workflows/release.yml
@@ -90,3 +95,13 @@ related:
   2. `actions/setup-go` defaults to `check-latest: false`, so it picked the older `1.27.4` cached on the runner instead of fetching `1.27.5`.
 - **Fix**: Updated `go.mod` to `1.27.5`, changed all `actions/setup-go` steps in `ci.yml`, `release.yml`, and `fuzz.yml` to `go-version: "1.27.x"`, and set `check-latest: true`.
 - **Rule**: Track `<major>.<minor>.x` with `check-latest: true` in `actions/setup-go` so CI and releases always pick up the latest Go security patch.
+
+## 11. Code-Reduction Experiment: Vendored Code, Shared Lexers, and TUI Primitives
+
+- **Context**: A targeted code-reduction experiment (PR `#6`) removed **1,185 net non-test Go lines (−6.0%)** across 20 files without changing behavior or tests (`make test`, `make lint`, and `make build` stayed green).
+- **Insights**:
+  1. **Vendored libraries carry large dead surface area**: `internal/pdf/pdf.go` only calls `NewReader`, `Trailer`, `NumPage`, `Page`, and `Page.GetPlainText`. Trimming unreachable layout, outline, and column/row APIs from `internal/pdf/gopdf/` removed `803` lines (`68%` of the total reduction). `internal/pdf/gopdf/name.go` (`4,286` lines, `23%` of non-test Go code) remains the single largest file because `dictEncoder.Decode` requires the full Adobe glyph-name table.
+  2. **Reuse the shared table-driven lexer**: `internal/lang/golang/golang.go` duplicated the C-style lexer already in `internal/lang/code/code.go`. Embedding `*code.Language` removed `140` lines while keeping Go import `FindLinks` intact.
+  3. **Centralize repeated TUI primitives**: Full-width status/header bars (`term.WriteBar`), empty-list messages (`term.WriteEmptyBody`), and quit/sibling/parent key dispatch (`nav.MatchBrowseKey`) were duplicated across `fsnav`, `archive`, `audio`, `image`, `pdf`, and `pager`. Extracting them removed `139` net lines and prevents keybinding drift.
+  4. **Source reduction vs. binary size**: Go's linker already strips unreachable functions, so removing dead vendored code mainly reduces audit and maintenance cost, while deduplicating reachable TUI and lexer code directly shrinks the compiled binary (`−16,384` bytes).
+- **Rule**: When vendoring a parser, trim unused exported APIs immediately; when adding a language or interactive view, reuse `internal/lang/code`, `term.WriteBar`, `term.WriteEmptyBody`, and `nav.MatchBrowseKey` instead of duplicating boilerplate.
