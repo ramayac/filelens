@@ -51,7 +51,7 @@ When `gopls` is available, run diagnostics on modified Go files and confirm zero
    - `step-security/harden-runner` audits egress.
    - `go mod verify` and `govulncheck ./...` check dependencies and reachable vulnerabilities.
    - `CGO_ENABLED=1 go test -race ./internal/... ./test/e2e/...` runs all tests with the race detector.
-   - GoReleaser builds 64-bit Linux and macOS `.tar.gz` archives (`amd64`, `arm64`) and `checksums.txt`.
+   - GoReleaser builds 64-bit Linux and macOS `.tar.gz` archives (`amd64`) and `checksums.txt`.
    - `sha256sum -c checksums.txt` verifies every archive before completion.
    - On public repos, `actions/attest-build-provenance` signs SLSA build provenance automatically.
 4. Verify the published assets:
