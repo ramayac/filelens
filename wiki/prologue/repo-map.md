@@ -16,7 +16,7 @@ tags:
 
 ## Purpose
 
-FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written in Go. It targets 64-bit Linux and macOS (`amd64` and `arm64`).
+FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written in Go. Release binaries target 64-bit Linux and macOS (`amd64`).
 
 ## High-Signal Areas
 

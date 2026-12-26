@@ -35,7 +35,7 @@ ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
 
 ## Install from Release Archive
 
-FileLens ships static `CGO_ENABLED=0` `.tar.gz` archives for 64-bit Linux and macOS (`amd64` and `arm64`).
+FileLens ships static `CGO_ENABLED=0` `.tar.gz` archives for 64-bit Linux and macOS (`amd64`). For other architectures, install from source with `go install` or `fl --upgrade --from-source`.
 
 ```bash
 tar -xzf filelens_<version>_<os>_<arch>.tar.gz
