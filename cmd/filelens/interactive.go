@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -23,6 +26,15 @@ import (
 	"github.com/ramayac/filelens/internal/torrent"
 )
 
+type loadedDoc struct {
+	origBuf   *buffer.Buffer
+	viewBuf   *buffer.Buffer
+	language  lang.Language
+	epubBook  *epub.Book
+	pdfDoc    *pdfview.Document
+	forceWrap bool
+}
+
 // runInteractive runs a single flat, non-recursive navigation loop across all file types
 // and CLI file arguments, backed by nav.History.
 func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.Registry) error {
@@ -42,14 +54,28 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		return false
 	}
 
-	extractMetaLines := func(p string, raw []byte) []string {
-		if mi, err := meta.Extract(p, raw, reg); err == nil {
-			return meta.FormatLines(mi)
+	stepCLIFile := func(delta int) bool {
+		if !multiFile {
+			return false
 		}
-		return nil
+		fileIdx = (fileIdx + delta + len(files)) % len(files)
+		curPath, startLine, anchor = files[fileIdx], 0, ""
+		return true
 	}
+
+	applyBrowse := func(act nav.BrowseAction) bool {
+		switch act {
+		case nav.BrowsePrevFile:
+			return stepCLIFile(-1)
+		case nav.BrowseNextFile:
+			return stepCLIFile(+1)
+		default:
+			return handleBrowseAction(&curPath, &startLine, &anchor, act)
+		}
+	}
+
 	finishBrowse := func(act nav.BrowseAction) bool {
-		return handleBrowseAction(&curPath, &startLine, &anchor, act) || popOrExit(curPath, 0)
+		return applyBrowse(act) || popOrExit(curPath, 0)
 	}
 
 	prevPath := ""
@@ -62,7 +88,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
 			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, func(p string) []string {
-				return extractMetaLines(p, nil)
+				return extractMetaLines(p, nil, reg)
 			})
 			if err != nil {
 				return err
@@ -74,21 +100,17 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		}
 
-		head, err := readHead(curPath, 8192)
+		head, fi, err := buffer.ReadHead(curPath, 8192)
 		if err != nil {
 			return err
 		}
 
 		// 1. Zip or ISO 9660 archive (read-only inspector with in-memory drill-down)
-		// EPUB files are ZIP containers handled as books in section 4 below.
-		isEPUB := epub.Sniff(curPath, head)
-		isZip := archive.IsZip(head) && !isEPUB
-		if isZip || archive.IsISOFile(curPath) {
-			listing, err := openArchive(curPath, isZip)
+		if listing, isArch, err := openArchiveDisk(curPath, head); isArch {
 			if err != nil {
 				return err
 			}
-			act, err := archive.Run(tty, listing, cfg, func(entryName string, entryData []byte) error {
+			act, err := archive.Run(tty, listing, cfg, multiFile, func(entryName string, entryData []byte) error {
 				return viewInMemory(tty, entryName, entryData, cfg, reg)
 			})
 			_ = listing.Close()
@@ -101,17 +123,13 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		}
 
-		// 2. Audio (MP3 / FLAC tags + embedded cover art)
+		// 2. Audio (MP3 / FLAC tags + embedded cover art via io.ReaderAt)
 		if _, ok := audio.SniffFormat(curPath, head); ok {
-			raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes)
+			info, err := parseAudioDisk(curPath, fi)
 			if err != nil {
 				return err
 			}
-			info, err := audio.Parse(curPath, raw)
-			if err != nil {
-				return err
-			}
-			act, err := audio.Run(tty, info, cfg)
+			act, err := audio.Run(tty, info, cfg, multiFile)
 			if err != nil {
 				return err
 			}
@@ -123,11 +141,14 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 
 		// 3. Image (Kitty / TrueColor half-block + EXIF/chunk metadata toggle)
 		if _, ok := imageview.SniffFormat(head); ok {
-			raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes)
+			raw, _, trunc, err := buffer.ReadFileBounded(curPath, buffer.MaxNonRegularBytes)
 			if err != nil {
 				return err
 			}
-			act, err := imageview.Run(tty, curPath, raw, extractMetaLines(curPath, raw), cfg)
+			if trunc {
+				return fmt.Errorf("%s: image exceeds %d MiB safety limit", curPath, buffer.MaxNonRegularBytes/(1024*1024))
+			}
+			act, err := imageview.Run(tty, curPath, raw, extractMetaLines(curPath, raw, reg), cfg, multiFile)
 			if err != nil {
 				return err
 			}
@@ -144,45 +165,16 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		var epubBook *epub.Book
 		pagerCfg := cfg
 
-		if isEPUB {
-			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
-				stopWatch := guard.WatchOperation(cfg.Debug, "epub.Parse:"+filepath.Base(curPath), 5*time.Second)
-				book, err := epub.Parse(curPath, raw)
-				stopWatch()
-				if err == nil {
-					epubBook = book
-					origBuf = buffer.FromBytes(curPath+" [epub]", epub.RenderMarkdown(book))
-					viewBuf = origBuf
-					language = reg.Detect("book.md", nil)
-					pagerCfg.Wrap = true
-				}
+		if doc, err := loadDocumentDisk(curPath, head, fi, cfg.Debug, reg); err == nil && doc != nil {
+			origBuf = doc.origBuf
+			viewBuf = doc.viewBuf
+			language = doc.language
+			pdfDoc = doc.pdfDoc
+			epubBook = doc.epubBook
+			if doc.forceWrap {
+				pagerCfg.Wrap = true
 			}
-		}
-
-		if origBuf == nil && pdfview.Sniff(head) {
-			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
-				stopWatch := guard.WatchOperation(cfg.Debug, "pdf.Parse:"+filepath.Base(curPath), 5*time.Second)
-				doc, err := pdfview.Parse(curPath, raw)
-				stopWatch()
-				if err == nil {
-					pdfview.EnrichFromPoppler(curPath, doc)
-					pdfDoc = doc
-					origBuf = buffer.FromBytes(curPath+" [pdf]", pdfview.RenderText(doc))
-					viewBuf = origBuf
-				}
-			}
-		}
-
-		if origBuf == nil && torrent.Sniff(curPath, head) {
-			if raw, err := readFileBounded(curPath, buffer.MaxNonRegularBytes); err == nil {
-				if ti, err := torrent.Parse(raw); err == nil {
-					origBuf = buffer.FromBytes(curPath+" [torrent]", torrent.RenderSummary(ti))
-					viewBuf = origBuf
-				}
-			}
-		}
-
-		if origBuf == nil {
+		} else {
 			origBuf, err = buffer.OpenFile(curPath)
 			if err != nil {
 				return err
@@ -195,9 +187,12 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			anchor = ""
 		}
 
-		var sibBadge string
+		var sibBadge, fileBadge string
 		if cfg.Browse {
 			sibBadge = fsnav.SiblingBadge(curPath, false)
+		}
+		if multiFile && curPath == files[fileIdx] {
+			fileBadge = fmt.Sprintf("(%d/%d)", fileIdx+1, len(files))
 		}
 		p := pager.New(viewBuf, language, pagerCfg, pager.Options{
 			StartLine:     startLine,
@@ -206,6 +201,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			MultiFile:     multiFile,
 			AllowVisual:   pdfDoc != nil || (epubBook != nil && len(epubBook.CoverData) > 0),
 			SiblingBadge:  sibBadge,
+			FileBadge:     fileBadge,
 			InitialStatus: statusMsg,
 		})
 		statusMsg = ""
@@ -253,15 +249,9 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				startLine = res.TopLine
 			}
 		case pager.ActionNextFile:
-			if multiFile {
-				fileIdx = (fileIdx + 1) % len(files)
-				curPath, startLine, anchor = files[fileIdx], 0, ""
-			}
+			stepCLIFile(+1)
 		case pager.ActionPrevFile:
-			if multiFile {
-				fileIdx = (fileIdx - 1 + len(files)) % len(files)
-				curPath, startLine, anchor = files[fileIdx], 0, ""
-			}
+			stepCLIFile(-1)
 		case pager.ActionPrevSibling:
 			handleBrowseAction(&curPath, &startLine, &anchor, nav.BrowsePrevSibling)
 		case pager.ActionNextSibling:
@@ -272,7 +262,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			if epubBook != nil && len(epubBook.CoverData) > 0 {
 				covCfg := cfg
 				covCfg.Browse = false
-				_, _ = imageview.Run(tty, filepath.Base(curPath)+" [cover]", epubBook.CoverData, extractMetaLines(curPath, nil), covCfg)
+				_, _ = imageview.Run(tty, filepath.Base(curPath)+" [cover]", epubBook.CoverData, extractMetaLines(curPath, nil, reg), covCfg, false)
 				startLine = res.TopLine
 				continue
 			}
@@ -282,7 +272,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 					startLine = res.TopLine
 					continue
 				}
-				vAct, err := pdfview.RunVisual(tty, curPath, pdfDoc, cfg)
+				vAct, err := pdfview.RunVisual(tty, curPath, pdfDoc, cfg, multiFile)
 				if err != nil {
 					debugLog(cfg, "visual PDF error: %v", err)
 					statusMsg = "visual PDF error: " + err.Error()
@@ -291,7 +281,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				}
 				if vAct == nav.BrowseSwitchToText {
 					startLine = res.TopLine
-				} else if !handleBrowseAction(&curPath, &startLine, &anchor, vAct) {
+				} else if !applyBrowse(vAct) {
 					if !popOrExit(curPath, res.TopLine) {
 						return nil
 					}
@@ -301,6 +291,122 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		}
 	}
+}
+
+func extractMetaLines(path string, raw []byte, reg *lang.Registry) []string {
+	if mi, err := meta.Extract(path, raw, reg); err == nil {
+		return meta.FormatLines(mi)
+	}
+	return nil
+}
+
+func openArchiveDisk(path string, head []byte) (*archive.Listing, bool, error) {
+	isEPUB := epub.Sniff(path, head)
+	if archive.IsZip(head) && !isEPUB {
+		l, err := archive.Open(path)
+		return l, true, err
+	}
+	if archive.IsISOFile(path) {
+		l, err := archive.OpenISO(path)
+		return l, true, err
+	}
+	return nil, false, nil
+}
+
+func openArchiveBytes(name string, data []byte) (*archive.Listing, bool, error) {
+	if archive.IsZip(data) && !epub.Sniff(name, data) {
+		l, err := archive.FromBytes(name, data)
+		return l, true, err
+	}
+	if archive.IsISOAt(bytes.NewReader(data)) {
+		l, err := archive.FromISOBytes(name, data)
+		return l, true, err
+	}
+	return nil, false, nil
+}
+
+func parseAudioDisk(path string, fi os.FileInfo) (*audio.Info, error) {
+	if fi != nil && fi.Mode().IsRegular() {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return audio.ParseReaderAt(path, f, fi.Size())
+	}
+	raw, _, _, err := buffer.ReadFileBounded(path, buffer.MaxNonRegularBytes)
+	if err != nil {
+		return nil, err
+	}
+	return audio.Parse(path, raw)
+}
+
+func loadDocumentDisk(path string, head []byte, fi os.FileInfo, debug bool, reg *lang.Registry) (*loadedDoc, error) {
+	if !epub.Sniff(path, head) && !pdfview.Sniff(head) && !torrent.Sniff(path, head) {
+		return nil, nil
+	}
+	if fi != nil && fi.Mode().IsRegular() {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return loadDocumentAt(path, path, head, f, fi.Size(), debug, reg)
+	}
+	raw, _, _, err := buffer.ReadFileBounded(path, buffer.MaxNonRegularBytes)
+	if err != nil {
+		return nil, err
+	}
+	return loadDocumentAt(path, "", raw, bytes.NewReader(raw), int64(len(raw)), debug, reg)
+}
+
+func loadDocumentAt(name, diskPath string, head []byte, r io.ReaderAt, size int64, debug bool, reg *lang.Registry) (*loadedDoc, error) {
+	if epub.Sniff(name, head) {
+		stopWatch := guard.WatchOperation(debug, "epub.Parse:"+filepath.Base(name), 5*time.Second)
+		book, err := epub.ParseReaderAt(name, r, size, true)
+		stopWatch()
+		if err == nil {
+			buf := buffer.FromBytes(name+" [epub]", epub.RenderMarkdown(book))
+			return &loadedDoc{
+				origBuf:   buf,
+				viewBuf:   buf,
+				language:  reg.Detect("book.md", nil),
+				epubBook:  book,
+				forceWrap: true,
+			}, nil
+		}
+	}
+	if pdfview.Sniff(head) {
+		stopWatch := guard.WatchOperation(debug, "pdf.Parse:"+filepath.Base(name), 5*time.Second)
+		doc, err := pdfview.ParseReaderAt(name, r, size, true)
+		stopWatch()
+		if err == nil {
+			if diskPath != "" {
+				pdfview.EnrichFromPoppler(diskPath, doc)
+			}
+			buf := buffer.FromBytes(name+" [pdf]", pdfview.RenderText(doc))
+			return &loadedDoc{
+				origBuf:  buf,
+				viewBuf:  buf,
+				language: lang.Plain{},
+				pdfDoc:   doc,
+			}, nil
+		}
+	}
+	if torrent.Sniff(name, head) && size > 0 && size <= 16*1024*1024 {
+		raw := make([]byte, size)
+		if n, err := r.ReadAt(raw, 0); err == nil || err == io.EOF {
+			if ti, err := torrent.Parse(raw[:n]); err == nil {
+				buf := buffer.FromBytes(name+" [torrent]", torrent.RenderSummary(ti))
+				return &loadedDoc{
+					origBuf:  buf,
+					viewBuf:  buf,
+					language: lang.Plain{},
+				}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 func handleBrowseAction(curPath *string, startLine *int, anchor *string, act nav.BrowseAction) bool {
@@ -342,52 +448,31 @@ func dirCursorName(dir, lastPath string) string {
 }
 
 func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry) error {
-	if epub.Sniff(name, data) {
-		if book, err := epub.Parse(name, data); err == nil {
-			buf := buffer.FromBytes(name+" [epub]", epub.RenderMarkdown(book))
-			cfgWrap := cfg
-			cfgWrap.Wrap = true
-			_, err := pager.New(buf, reg.Detect("book.md", nil), cfgWrap, pager.Options{CanBack: true}).Run(tty)
-			return err
-		}
-	}
-	if archive.IsZip(data) {
-		if listing, err := archive.FromBytes(name, data); err == nil {
-			cfgNested := cfg
-			cfgNested.Browse = false
-			_, err = archive.Run(tty, listing, cfgNested, func(n string, d []byte) error {
-				return viewInMemory(tty, n, d, cfgNested, reg)
-			})
-			return err
-		}
+	if listing, isArch, err := openArchiveBytes(name, data); isArch && err == nil {
+		cfgNested := cfg
+		cfgNested.Browse = false
+		_, err = archive.Run(tty, listing, cfgNested, false, func(n string, d []byte) error {
+			return viewInMemory(tty, n, d, cfgNested, reg)
+		})
+		return err
 	}
 	if _, ok := audio.SniffFormat(name, data); ok {
 		if info, err := audio.Parse(name, data); err == nil {
-			_, err := audio.Run(tty, info, cfg)
+			_, err := audio.Run(tty, info, cfg, false)
 			return err
 		}
 	}
 	if _, ok := imageview.SniffFormat(data); ok {
-		var metaLines []string
-		if mi, err := meta.Extract(name, data, reg); err == nil {
-			metaLines = meta.FormatLines(mi)
-		}
-		_, err := imageview.Run(tty, name, data, metaLines, cfg)
+		_, err := imageview.Run(tty, name, data, extractMetaLines(name, data, reg), cfg, false)
 		return err
 	}
-	if pdfview.Sniff(data) {
-		if doc, err := pdfview.Parse(name, data); err == nil {
-			buf := buffer.FromBytes(name+" [pdf]", pdfview.RenderText(doc))
-			_, err := pager.New(buf, lang.Plain{}, cfg, pager.Options{CanBack: true}).Run(tty)
-			return err
+	if doc, err := loadDocumentAt(name, "", data, bytes.NewReader(data), int64(len(data)), cfg.Debug, reg); err == nil && doc != nil {
+		pCfg := cfg
+		if doc.forceWrap {
+			pCfg.Wrap = true
 		}
-	}
-	if torrent.Sniff(name, data) {
-		if ti, err := torrent.Parse(data); err == nil {
-			buf := buffer.FromBytes(name+" [torrent]", torrent.RenderSummary(ti))
-			_, err := pager.New(buf, lang.Plain{}, cfg, pager.Options{CanBack: true}).Run(tty)
-			return err
-		}
+		_, err := pager.New(doc.viewBuf, doc.language, pCfg, pager.Options{CanBack: true}).Run(tty)
+		return err
 	}
 	buf, language := prepareTextOrHex(name, buffer.FromBytes(name, data), reg)
 	_, err := pager.New(buf, language, cfg, pager.Options{CanBack: true}).Run(tty)

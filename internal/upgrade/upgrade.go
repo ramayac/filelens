@@ -582,7 +582,7 @@ func extractTarGzFile(archivePath string, dst io.Writer) error {
 			continue
 		}
 		base := filepath.Base(strings.ReplaceAll(header.Name, `\`, "/"))
-		if base == "filelens" || base == "filelens.exe" {
+		if base == "filelens" {
 			if _, err := copyBounded(dst, tr, maxExtractedSize); err != nil {
 				return err
 			}
@@ -614,7 +614,7 @@ func extractZipFile(archivePath string, dst io.Writer) error {
 			continue
 		}
 		base := filepath.Base(strings.ReplaceAll(zf.Name, `\`, "/"))
-		if (base == "filelens" || base == "filelens.exe") && !found {
+		if base == "filelens" && !found {
 			rc, err := zf.Open()
 			if err != nil {
 				return err
@@ -645,13 +645,5 @@ func copyBounded(dst io.Writer, src io.Reader, limit int64) (int64, error) {
 }
 
 func swapExecutable(stagePath, executablePath string) error {
-	if runtime.GOOS == "windows" {
-		oldPath := executablePath + ".old"
-		_ = os.Remove(oldPath)
-		if err := os.Rename(executablePath, oldPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to move running executable on Windows: %w", err)
-		}
-		defer func() { _ = os.Remove(oldPath) }()
-	}
 	return os.Rename(stagePath, executablePath)
 }

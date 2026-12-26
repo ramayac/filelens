@@ -1,7 +1,6 @@
 package term
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -166,17 +165,23 @@ func (t *TTY) Restore() {
 	}
 }
 
-// Screen wraps a 64 KB buffered writer for flicker-free synchronized frame flushes.
+// Screen buffers an entire terminal frame for flicker-free synchronized single-write flushes.
 type Screen struct {
-	w   *bufio.Writer
+	out io.Writer
 	buf bytes.Buffer
 }
 
 // NewScreen creates a Screen writing frames to out.
 func NewScreen(out io.Writer) *Screen {
-	return &Screen{
-		w: bufio.NewWriterSize(out, 64*1024),
-	}
+	s := &Screen{out: out}
+	s.buf.Grow(8192)
+	return s
+}
+
+// SetOutput updates the target writer so a single Screen can be reused across frames
+// without re-allocating the underlying frame buffer.
+func (s *Screen) SetOutput(out io.Writer) {
+	s.out = out
 }
 
 // BeginFrame resets the frame buffer and emits SyncStart + CursorHome.
@@ -189,10 +194,8 @@ func (s *Screen) BeginFrame() {
 // EndFrame emits SyncEnd and flushes the entire frame in a single write.
 func (s *Screen) EndFrame() error {
 	s.buf.WriteString(SyncEnd)
-	if _, err := s.w.Write(s.buf.Bytes()); err != nil {
-		return err
-	}
-	return s.w.Flush()
+	_, err := s.out.Write(s.buf.Bytes())
+	return err
 }
 
 // Buf returns the underlying frame buffer for direct writing.
@@ -200,10 +203,53 @@ func (s *Screen) Buf() *bytes.Buffer {
 	return &s.buf
 }
 
+func isPrintableASCII[S ~string | ~[]byte](s S) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func sgrSeqLen[S ~string | ~[]byte](s S, i int) int {
+	if i+2 >= len(s) || s[i] != 0x1b || s[i+1] != '[' {
+		return 0
+	}
+	j := i + 2
+	for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == ':') {
+		j++
+	}
+	if j < len(s) && s[j] == 'm' {
+		return j + 1 - i
+	}
+	return 0
+}
+
 // DisplayWidth returns the terminal cell width of s using Unicode grapheme clusters.
 // Correctly handles CJK wide characters, ZWJ emojis, skin-tone modifiers, and flags.
 func DisplayWidth(s string) int {
+	if isPrintableASCII(s) {
+		return len(s)
+	}
 	return uniseg.StringWidth(s)
+}
+
+// TruncateCols truncates s to at most maxCols terminal cells, appending "…" when clipped,
+// and returns (truncatedString, displayWidth).
+func TruncateCols(s string, maxCols int) (string, int) {
+	if maxCols <= 0 {
+		return "", 0
+	}
+	w := DisplayWidth(s)
+	if w <= maxCols {
+		return s, w
+	}
+	if maxCols == 1 {
+		return "…", 1
+	}
+	cut, used := SliceCols(s, 0, maxCols-1)
+	return cut + "…", used + 1
 }
 
 // TrimLastRune removes the final UTF-8 rune from s without corrupting multi-byte characters.
@@ -222,6 +268,15 @@ func SliceColsRange(s string, startCol, maxCols int) (string, int, int, int) {
 	if maxCols <= 0 || s == "" {
 		return "", 0, 0, 0
 	}
+	if startCol >= 0 {
+		limit := min(len(s), startCol+maxCols)
+		if isPrintableASCII(s[:limit]) {
+			if startCol >= len(s) {
+				return "", 0, len(s), len(s)
+			}
+			return s[startCol:limit], limit - startCol, startCol, limit
+		}
+	}
 	var out bytes.Buffer
 	col := 0
 	used := 0
@@ -230,18 +285,12 @@ func SliceColsRange(s string, startCol, maxCols int) (string, int, int, int) {
 	i := 0
 	for i < len(s) {
 		// Pass through CSI SGR escape sequences without consuming display columns.
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			j := i + 2
-			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
-				j++
+		if n := sgrSeqLen(s, i); n > 0 {
+			if col >= startCol && used < maxCols {
+				out.WriteString(s[i : i+n])
 			}
-			if j < len(s) && s[j] == 'm' {
-				if col >= startCol && used < maxCols {
-					out.WriteString(s[i : j+1])
-				}
-				i = j + 1
-				continue
-			}
+			i += n
+			continue
 		}
 
 		// Decode next grapheme cluster up to the next ESC byte.
@@ -299,6 +348,25 @@ func SliceColsRange(s string, startCol, maxCols int) (string, int, int, int) {
 	return out.String(), used, startByte, endByte
 }
 
+// SliceBytesColsRange returns (visibleBytes, colsUsed, startByte, endByte) for line[startCol:startCol+maxCols]
+// without converting the entire line to string when printable ASCII suffices.
+func SliceBytesColsRange(line []byte, startCol, maxCols int) ([]byte, int, int, int) {
+	if maxCols <= 0 || len(line) == 0 {
+		return nil, 0, 0, 0
+	}
+	if startCol >= 0 {
+		limit := min(len(line), startCol+maxCols)
+		if isPrintableASCII(line[:limit]) {
+			if startCol >= len(line) {
+				return nil, 0, len(line), len(line)
+			}
+			return line[startCol:limit], limit - startCol, startCol, limit
+		}
+	}
+	vis, used, sByte, eByte := SliceColsRange(string(line), startCol, maxCols)
+	return []byte(vis), used, sByte, eByte
+}
+
 // SliceCols extracts the visible substring starting at terminal column startCol
 // for at most maxCols cells, never splitting a multi-codepoint grapheme cluster.
 func SliceCols(s string, startCol, maxCols int) (string, int) {
@@ -320,7 +388,7 @@ func WordWrapRanges(s string, maxCols int) []WrapChunk {
 	if s == "" {
 		return []WrapChunk{{Text: "", StartByte: 0, EndByte: 0}}
 	}
-	if maxCols <= 0 {
+	if maxCols <= 0 || (len(s) <= maxCols && isPrintableASCII(s)) {
 		return []WrapChunk{{Text: s, StartByte: 0, EndByte: len(s)}}
 	}
 
@@ -335,16 +403,10 @@ func WordWrapRanges(s string, maxCols int) []WrapChunk {
 	var toks []token
 	i := 0
 	for i < len(s) {
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			j := i + 2
-			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
-				j++
-			}
-			if j < len(s) && s[j] == 'm' {
-				toks = append(toks, token{start: i, end: j + 1, width: 0})
-				i = j + 1
-				continue
-			}
+		if n := sgrSeqLen(s, i); n > 0 {
+			toks = append(toks, token{start: i, end: i + n, width: 0})
+			i += n
+			continue
 		}
 		segEnd := i + 1
 		for segEnd < len(s) && s[segEnd] != 0x1b {
@@ -492,14 +554,10 @@ func SanitizeESC(line []byte, allowSGR bool) []byte {
 	for i := 0; i < len(line); i++ {
 		b := line[i]
 		if b == 0x1b {
-			if allowSGR && i+1 < len(line) && line[i+1] == '[' {
-				j := i + 2
-				for j < len(line) && ((line[j] >= '0' && line[j] <= '9') || line[j] == ';') {
-					j++
-				}
-				if j < len(line) && line[j] == 'm' {
-					out = append(out, line[i:j+1]...)
-					i = j
+			if allowSGR {
+				if n := sgrSeqLen(line, i); n > 0 {
+					out = append(out, line[i:i+n]...)
+					i += n - 1
 					continue
 				}
 			}

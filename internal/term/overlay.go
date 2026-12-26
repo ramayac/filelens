@@ -262,3 +262,119 @@ func WriteEmptyBody(dst *bytes.Buffer, msg string, w, bodyH int, noColor bool) {
 		dst.WriteString(ClearEOL + "\r\n")
 	}
 }
+
+// ListState manages cursor position, viewport scrolloff, live '/' filtering, and modal state
+// shared across interactive list views (directory browser and archive inspector).
+type ListState struct {
+	Selected  int
+	Top       int
+	Filter    string
+	Filtering bool
+	ShowHelp  bool
+	StatusMsg string
+}
+
+// Clamp bounds Selected to [0, total-1] and updates Top with a 4-row scrolloff margin.
+func (ls *ListState) Clamp(total, bodyH int) {
+	if ls.Selected >= total {
+		ls.Selected = max(total-1, 0)
+	}
+	if ls.Selected < 0 {
+		ls.Selected = 0
+	}
+	ls.Top = ClampScrolloff(ls.Selected, ls.Top, total, bodyH, 4)
+}
+
+// WriteRow renders one list item row with "> " cursor highlight and full-width reverse video when selected.
+func (ls *ListState) WriteRow(dst *bytes.Buffer, w, idx int, plainBody, colorBody string, noColor bool) {
+	selected := idx == ls.Selected
+	marker := "  "
+	if selected {
+		marker = "> "
+		if !noColor {
+			dst.WriteString(ReverseOn)
+		}
+	}
+	body := colorBody
+	if noColor || selected {
+		body = plainBody
+	}
+	cut, u := SliceCols(marker+body, 0, w)
+	dst.WriteString(cut)
+	if selected && u < w {
+		dst.WriteString(strings.Repeat(" ", w-u))
+	}
+	if selected && !noColor {
+		dst.WriteString(Reset)
+	}
+	dst.WriteString(ClearEOL + "\r\n")
+}
+
+// HandleFilterKey processes a key event while Filtering is active.
+// Returns filterChanged=true when the caller should recompute its filtered slice.
+func (ls *ListState) HandleFilterKey(ev KeyEvent) (filterChanged bool) {
+	switch ev.Kind {
+	case KeyEsc, KeyCtrlC, KeyEnter:
+		ls.Filtering = false
+	case KeyBackspace:
+		ls.Filter = TrimLastRune(ls.Filter)
+		ls.Selected, ls.Top = 0, 0
+		return true
+	case KeyRune:
+		ls.Filter += string(ev.Rune)
+		ls.Selected, ls.Top = 0, 0
+		return true
+	}
+	return false
+}
+
+// HandleNavKey handles common list cursor movement, '/' filter activation, and '?' help toggle.
+func (ls *ListState) HandleNavKey(ev KeyEvent, total int) bool {
+	switch ev.Kind {
+	case KeyUp, KeyMouseWheelUp:
+		if ls.Selected > 0 {
+			ls.Selected--
+		}
+		return true
+	case KeyDown, KeyMouseWheelDown:
+		if ls.Selected < total-1 {
+			ls.Selected++
+		}
+		return true
+	case KeyPgUp:
+		ls.Selected = max(ls.Selected-10, 0)
+		return true
+	case KeyPgDn:
+		ls.Selected = min(ls.Selected+10, max(total-1, 0))
+		return true
+	case KeyEnd:
+		ls.Selected = max(total-1, 0)
+		return true
+	case KeyRune:
+		switch ev.Rune {
+		case '?':
+			ls.ShowHelp = true
+			return true
+		case 'j':
+			if ls.Selected < total-1 {
+				ls.Selected++
+			}
+			return true
+		case 'k':
+			if ls.Selected > 0 {
+				ls.Selected--
+			}
+			return true
+		case 'g':
+			ls.Selected = 0
+			return true
+		case 'G':
+			ls.Selected = max(total-1, 0)
+			return true
+		case '/':
+			ls.Filtering = true
+			return true
+		}
+	}
+	return false
+}

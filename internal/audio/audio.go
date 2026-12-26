@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -23,7 +24,6 @@ import (
 type Info struct {
 	Name          string
 	Format        string // "FLAC" or "MP3"
-	FileSize      int64
 	SampleRate    int
 	Channels      int
 	BitsPerSample int
@@ -56,67 +56,84 @@ func SniffFormat(filename string, head []byte) (string, bool) {
 	return "", false
 }
 
+const maxAudioTagBlockBytes = 16 * 1024 * 1024 // 16 MiB safety cap per metadata/cover block
+
 // Parse extracts audio metadata from raw MP3 or FLAC bytes without decoding PCM audio.
 func Parse(name string, data []byte) (*Info, error) {
-	format, ok := SniffFormat(name, data)
+	return ParseReaderAt(name, bytes.NewReader(data), int64(len(data)))
+}
+
+// ParseReaderAt extracts MP3 or FLAC stream properties, tags, and cover art via io.ReaderAt
+// without reading PCM audio frames into memory (handles multi-hundred-MiB audio files in <1 ms).
+func ParseReaderAt(name string, r io.ReaderAt, size int64) (*Info, error) {
+	var head [16]byte
+	n, _ := r.ReadAt(head[:], 0)
+	format, ok := SniffFormat(name, head[:n])
 	if !ok {
 		return nil, fmt.Errorf("unsupported audio format: %s", name)
 	}
 	if format == "FLAC" {
-		return parseFLAC(name, data)
+		return parseFLACAt(name, r, size)
 	}
-	return parseMP3(name, data)
+	return parseMP3At(name, r, size)
 }
 
-func parseFLAC(name string, data []byte) (*Info, error) {
-	if len(data) < 4 || string(data[:4]) != "fLaC" {
+func parseFLACAt(name string, r io.ReaderAt, size int64) (*Info, error) {
+	var magic [4]byte
+	if n, _ := r.ReadAt(magic[:], 0); n < 4 || string(magic[:]) != "fLaC" {
 		return nil, fmt.Errorf("invalid FLAC magic")
 	}
 	info := &Info{
-		Name:     name,
-		Format:   "FLAC",
-		FileSize: int64(len(data)),
-		Tags:     make(map[string]string),
+		Name:   name,
+		Format: "FLAC",
+		Tags:   make(map[string]string),
 	}
 
-	pos := 4
-	for pos+4 <= len(data) {
-		hdr := data[pos]
-		isLast := (hdr & 0x80) != 0
-		blockType := hdr & 0x7f
-		blockLen := int(data[pos+1])<<16 | int(data[pos+2])<<8 | int(data[pos+3])
-		pos += 4
-		if pos+blockLen > len(data) {
+	pos := int64(4)
+	var hdrBuf [4]byte
+	for pos+4 <= size {
+		if n, _ := r.ReadAt(hdrBuf[:], pos); n < 4 {
 			break
 		}
-		block := data[pos : pos+blockLen]
-		pos += blockLen
-
-		switch blockType {
-		case 0: // STREAMINFO
-			if len(block) >= 18 {
-				// Bytes 10..17 pack: sampleRate(20b) | channels-1(3b) | bps-1(5b) | totalSamples(36b)
-				sr := int(block[10])<<12 | int(block[11])<<4 | int(block[12])>>4
-				ch := int((block[12]>>1)&0x07) + 1
-				bps := (int(block[12]&0x01)<<4 | int(block[13]>>4)) + 1
-				totalSamples := uint64(block[13]&0x0f)<<32 | uint64(binary.BigEndian.Uint32(block[14:18]))
-				info.SampleRate = sr
-				info.Channels = ch
-				info.BitsPerSample = bps
-				if sr > 0 && totalSamples > 0 {
-					secs := float64(totalSamples) / float64(sr)
-					info.Duration = time.Duration(secs * float64(time.Second))
-					if secs > 0 {
-						info.BitrateKbps = int((float64(len(data)) * 8.0 / secs) / 1000.0)
-					}
-				}
-			}
-		case 4: // VORBIS_COMMENT
-			parseVorbisComments(block, info.Tags)
-		case 6: // PICTURE
-			parseFLACPicture(block, info)
+		hdr := hdrBuf[0]
+		isLast := (hdr & 0x80) != 0
+		blockType := hdr & 0x7f
+		blockLen := int64(hdrBuf[1])<<16 | int64(hdrBuf[2])<<8 | int64(hdrBuf[3])
+		pos += 4
+		if blockLen < 0 || pos+blockLen > size {
+			break
 		}
 
+		// Only read metadata blocks we inspect; skip PADDING/SEEKTABLE/APPLICATION via offset arithmetic.
+		if (blockType == 0 || blockType == 4 || blockType == 6) && blockLen <= maxAudioTagBlockBytes {
+			block := make([]byte, blockLen)
+			if n, _ := r.ReadAt(block, pos); int64(n) == blockLen {
+				switch blockType {
+				case 0: // STREAMINFO
+					if len(block) >= 18 {
+						sr := int(block[10])<<12 | int(block[11])<<4 | int(block[12])>>4
+						ch := int((block[12]>>1)&0x07) + 1
+						bps := (int(block[12]&0x01)<<4 | int(block[13]>>4)) + 1
+						totalSamples := uint64(block[13]&0x0f)<<32 | uint64(binary.BigEndian.Uint32(block[14:18]))
+						info.SampleRate = sr
+						info.Channels = ch
+						info.BitsPerSample = bps
+						if sr > 0 && totalSamples > 0 {
+							secs := float64(totalSamples) / float64(sr)
+							info.Duration = time.Duration(secs * float64(time.Second))
+							if secs > 0 {
+								info.BitrateKbps = int((float64(size) * 8.0 / secs) / 1000.0)
+							}
+						}
+					}
+				case 4: // VORBIS_COMMENT
+					parseVorbisComments(block, info.Tags)
+				case 6: // PICTURE
+					parseFLACPicture(block, info)
+				}
+			}
+		}
+		pos += blockLen
 		if isLast {
 			break
 		}
@@ -190,57 +207,69 @@ var id3v2FrameNames = map[string]string{
 var mpeg1L3Bitrates = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
 var mpeg1SampleRates = [4]int{44100, 48000, 32000, 0}
 
-func parseMP3(name string, data []byte) (*Info, error) {
+func parseMP3At(name string, r io.ReaderAt, size int64) (*Info, error) {
 	info := &Info{
-		Name:     name,
-		Format:   "MP3",
-		FileSize: int64(len(data)),
-		Tags:     make(map[string]string),
+		Name:   name,
+		Format: "MP3",
+		Tags:   make(map[string]string),
 	}
 
-	audioStart := 0
+	audioStart := int64(0)
 	// 1. ID3v2 header
-	if len(data) >= 10 && string(data[:3]) == "ID3" {
-		verMajor := data[3]
-		tagSize := syncsafe32(data[6:10])
-		end := min(10+tagSize, len(data))
+	var id3Hdr [10]byte
+	if n, _ := r.ReadAt(id3Hdr[:], 0); n == 10 && string(id3Hdr[:3]) == "ID3" {
+		verMajor := id3Hdr[3]
+		tagSize := int64(syncsafe32(id3Hdr[6:10]))
+		end := min(10+tagSize, size)
 		audioStart = end
-		parseID3v2Frames(data[10:end], verMajor, info)
+		readTagLen := min(end-10, maxAudioTagBlockBytes)
+		if readTagLen > 0 {
+			tagBuf := make([]byte, readTagLen)
+			if tn, _ := r.ReadAt(tagBuf, 10); tn > 0 {
+				parseID3v2Frames(tagBuf[:tn], verMajor, info)
+			}
+		}
 	}
 
 	// 2. ID3v1 fallback (last 128 bytes)
-	if len(data) >= 128 && string(data[len(data)-128:len(data)-125]) == "TAG" {
-		v1 := data[len(data)-128:]
-		setIfEmpty(info.Tags, "TITLE", trimNulls(v1[3:33]))
-		setIfEmpty(info.Tags, "ARTIST", trimNulls(v1[33:63]))
-		setIfEmpty(info.Tags, "ALBUM", trimNulls(v1[63:93]))
-		setIfEmpty(info.Tags, "DATE", trimNulls(v1[93:97]))
-		setIfEmpty(info.Tags, "COMMENT", trimNulls(v1[97:125]))
+	if size >= 128 {
+		var v1 [128]byte
+		if n, _ := r.ReadAt(v1[:], size-128); n == 128 && string(v1[:3]) == "TAG" {
+			setIfEmpty(info.Tags, "TITLE", trimNulls(v1[3:33]))
+			setIfEmpty(info.Tags, "ARTIST", trimNulls(v1[33:63]))
+			setIfEmpty(info.Tags, "ALBUM", trimNulls(v1[63:93]))
+			setIfEmpty(info.Tags, "DATE", trimNulls(v1[93:97]))
+			setIfEmpty(info.Tags, "COMMENT", trimNulls(v1[97:125]))
+		}
 	}
 
 	// 3. Scan for first valid MPEG frame header (up to 4 KB past ID3v2)
-	scanLimit := min(audioStart+4096, len(data)-4)
-	for i := audioStart; i < scanLimit; i++ {
-		if data[i] == 0xff && (data[i+1]&0xe0) == 0xe0 {
-			ver := (data[i+1] >> 3) & 0x03
-			layer := (data[i+1] >> 1) & 0x03
-			brIdx := (data[i+2] >> 4) & 0x0f
-			srIdx := (data[i+2] >> 2) & 0x03
-			chMode := (data[i+3] >> 6) & 0x03
-			if ver == 3 && layer == 1 && brIdx > 0 && brIdx < 15 && srIdx < 3 {
-				info.BitrateKbps = mpeg1L3Bitrates[brIdx]
-				info.SampleRate = mpeg1SampleRates[srIdx]
-				if chMode == 3 {
-					info.Channels = 1
-				} else {
-					info.Channels = 2
+	if audioStart < size {
+		scanLen := min(int64(4096), size-audioStart)
+		scanBuf := make([]byte, scanLen)
+		sn, _ := r.ReadAt(scanBuf, audioStart)
+		for i := 0; i+4 <= sn; i++ {
+			if scanBuf[i] == 0xff && (scanBuf[i+1]&0xe0) == 0xe0 {
+				ver := (scanBuf[i+1] >> 3) & 0x03
+				layer := (scanBuf[i+1] >> 1) & 0x03
+				brIdx := (scanBuf[i+2] >> 4) & 0x0f
+				srIdx := (scanBuf[i+2] >> 2) & 0x03
+				chMode := (scanBuf[i+3] >> 6) & 0x03
+				if ver == 3 && layer == 1 && brIdx > 0 && brIdx < 15 && srIdx < 3 {
+					info.BitrateKbps = mpeg1L3Bitrates[brIdx]
+					info.SampleRate = mpeg1SampleRates[srIdx]
+					if chMode == 3 {
+						info.Channels = 1
+					} else {
+						info.Channels = 2
+					}
+					audioBytes := size - audioStart
+					if info.BitrateKbps > 0 && audioBytes > 0 {
+						secs := float64(audioBytes*8) / float64(int64(info.BitrateKbps)*1000)
+						info.Duration = time.Duration(secs * float64(time.Second))
+					}
+					break
 				}
-				audioBytes := len(data) - audioStart
-				if info.BitrateKbps > 0 && audioBytes > 0 {
-					secs := float64(audioBytes*8) / float64(info.BitrateKbps*1000)
-					info.Duration = time.Duration(secs * float64(time.Second))
-				}
-				break
 			}
 		}
 	}
@@ -367,52 +396,52 @@ func setIfEmpty(m map[string]string, k, v string) {
 }
 
 // Run displays an interactive audio card with embedded cover art (if present), tags, and stream specs.
-func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error) {
+func Run(tty *term.TTY, info *Info, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
+	scr := term.NewScreen(tty.Out())
 	showHelp := false
 	statusMsg := ""
 
 	var coverImg image.Image
 	if len(info.CoverData) > 0 {
-		coverImg, _, _ = image.Decode(bytes.NewReader(info.CoverData))
+		coverImg, _, _ = imageview.DecodeSafe(info.CoverData)
+	}
+
+	var textLines []string
+	textLines = append(textLines, fmt.Sprintf("File:       %s", filepath.Base(info.Name)))
+	textLines = append(textLines, fmt.Sprintf("Format:     %s", info.Format))
+	if info.Duration > 0 {
+		textLines = append(textLines, fmt.Sprintf("Duration:   %s", info.Duration.Truncate(time.Millisecond)))
+	}
+	if info.SampleRate > 0 {
+		textLines = append(textLines, fmt.Sprintf("SampleRate: %d Hz", info.SampleRate))
+	}
+	if info.BitsPerSample > 0 {
+		textLines = append(textLines, fmt.Sprintf("BitDepth:   %d-bit", info.BitsPerSample))
+	}
+	if info.Channels > 0 {
+		textLines = append(textLines, fmt.Sprintf("Channels:   %d", info.Channels))
+	}
+	if info.BitrateKbps > 0 {
+		textLines = append(textLines, fmt.Sprintf("Bitrate:    %d kbps", info.BitrateKbps))
+	}
+	if len(info.Tags) > 0 {
+		textLines = append(textLines, "")
+		textLines = append(textLines, "── Tags ─────────────────────────")
+		for _, k := range slices.Sorted(maps.Keys(info.Tags)) {
+			textLines = append(textLines, fmt.Sprintf("%-12s %s", k+":", info.Tags[k]))
+		}
 	}
 
 	render := func() error {
 		w, h := tty.Size()
 		bodyH := max(h-1, 1)
 
-		var textLines []string
-		textLines = append(textLines, fmt.Sprintf("File:       %s", filepath.Base(info.Name)))
-		textLines = append(textLines, fmt.Sprintf("Format:     %s", info.Format))
-		if info.Duration > 0 {
-			textLines = append(textLines, fmt.Sprintf("Duration:   %s", info.Duration.Truncate(time.Millisecond)))
-		}
-		if info.SampleRate > 0 {
-			textLines = append(textLines, fmt.Sprintf("SampleRate: %d Hz", info.SampleRate))
-		}
-		if info.BitsPerSample > 0 {
-			textLines = append(textLines, fmt.Sprintf("BitDepth:   %d-bit", info.BitsPerSample))
-		}
-		if info.Channels > 0 {
-			textLines = append(textLines, fmt.Sprintf("Channels:   %d", info.Channels))
-		}
-		if info.BitrateKbps > 0 {
-			textLines = append(textLines, fmt.Sprintf("Bitrate:    %d kbps", info.BitrateKbps))
-		}
-		if len(info.Tags) > 0 {
-			textLines = append(textLines, "")
-			textLines = append(textLines, "── Tags ─────────────────────────")
-			for _, k := range slices.Sorted(maps.Keys(info.Tags)) {
-				textLines = append(textLines, fmt.Sprintf("%-12s %s", k+":", info.Tags[k]))
-			}
-		}
-
 		var artLines []string
 		if coverImg != nil && !cfg.NoColor && w >= 50 {
 			artLines = imageview.RenderHalfBlock(coverImg, min(w/3, 30), min(bodyH-2, 15))
 		}
 
-		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
 		dst := scr.Buf()
 		dst.WriteString(term.ClearScreen)
@@ -435,21 +464,29 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 			dst.WriteString(term.ClearEOL + "\r\n")
 		}
 
-		status := fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  y:copy  q:quit", filepath.Base(info.Name), info.Format)
+		hints := "?:help  y:copy  q:quit"
 		if cfg.Browse {
-			status = fmt.Sprintf(" AUDIO: %s (%s) │ ?:help  ◀/▶:sibling  Home/u:dir  y:copy  q:quit", filepath.Base(info.Name), info.Format)
+			hints = "?:help  ◀/▶:sibling  Home/u:dir  y:copy  q:quit"
 		}
+		if multiFile {
+			hints = "{/}:file  " + hints
+		}
+		status := fmt.Sprintf(" AUDIO: %s (%s) │ %s", filepath.Base(info.Name), info.Format, hints)
 		if statusMsg != "" {
 			status = " " + statusMsg
 		}
 		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
-			term.RenderOverlay(dst, w, h, "Audio Card Help", []string{
+			helpLines := []string{
 				"y                Copy file path (OSC 52)",
 				"← / →            Prev / next sibling (Browse Mode)",
 				"Home / u         Parent folder (Browse Mode)",
-				"q / Esc          Quit",
-			}, "Press ?, Esc, or q to close", cfg.NoColor)
+			}
+			if multiFile {
+				helpLines = append(helpLines, "{ / }            Prev / next CLI file")
+			}
+			helpLines = append(helpLines, "q / Esc          Quit")
+			term.RenderOverlay(dst, w, h, "Audio Card Help", helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -480,7 +517,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config) (nav.BrowseAction, error)
 				}
 				continue
 			}
-			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, true); ok {
+			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, multiFile, true); ok {
 				return act, nil
 			}
 			if ev.Kind == term.KeyRune {

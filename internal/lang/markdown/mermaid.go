@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/ramayac/filelens/internal/term"
 )
 
 type mermaidNode struct {
@@ -172,7 +173,7 @@ func renderFlowchartTD(b *strings.Builder, nodes map[string]*mermaidNode, order 
 		}
 		outs := outEdges[id]
 		if len(outs) == 1 && idx+1 < len(order) && outs[0].to == order[idx+1] {
-			mid := utf8.RuneCountInString(boxLines[0])/2 + 2
+			mid := term.DisplayWidth(boxLines[0])/2 + 2
 			pad := strings.Repeat(" ", max(mid, 2))
 			if outs[0].label != "" {
 				fmt.Fprintf(b, "%s│ %s\n", pad, outs[0].label)
@@ -223,14 +224,11 @@ func renderFlowchartLR(b *strings.Builder, nodes map[string]*mermaidNode, order 
 }
 
 func drawNodeBox(n *mermaidNode) [3]string {
-	lbl := n.label
-	if runes := []rune(lbl); len(runes) > 40 {
-		lbl = string(runes[:37]) + "..."
-	}
-	w := utf8.RuneCountInString(lbl) + 2
+	lbl, lblW := term.TruncateCols(n.label, 40)
+	w := lblW + 2
 	if n.decision {
 		mid := "◇ " + lbl + " ◇"
-		bar := strings.Repeat("─", utf8.RuneCountInString(mid)-2)
+		bar := strings.Repeat("─", term.DisplayWidth(mid)-2)
 		return [3]string{"╭" + bar + "╮", mid, "╰" + bar + "╯"}
 	}
 	bar := strings.Repeat("─", w)
@@ -349,11 +347,8 @@ func renderSequence(lines []string) (string, bool) {
 	// Participant header boxes
 	var topRow, midRow, botRow strings.Builder
 	for _, id := range participants {
-		lbl := labels[id]
-		if len(lbl) > colW-4 {
-			lbl = lbl[:colW-7] + "..."
-		}
-		bw := utf8.RuneCountInString(lbl) + 2
+		lbl, lblW := term.TruncateCols(labels[id], colW-4)
+		bw := lblW + 2
 		padStr := strings.Repeat(" ", max(colW-(bw+2), 1))
 		bar := strings.Repeat("─", bw)
 		topRow.WriteString("┌" + bar + "┐" + padStr)

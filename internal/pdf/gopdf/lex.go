@@ -7,7 +7,6 @@
 package pdf
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -75,11 +74,6 @@ func (b *buffer) readByte() byte {
 	return c
 }
 
-func (b *buffer) errorf(format string, args ...interface{}) string {
-	// panic(fmt.Errorf(format, args...))
-	return fmt.Sprintf(format, args...)
-}
-
 func (b *buffer) reload() (bool, error) {
 	n := cap(b.buf) - int(b.offset%int64(cap(b.buf)))
 	n, err := b.r.Read(b.buf[:n])
@@ -87,10 +81,6 @@ func (b *buffer) reload() (bool, error) {
 		b.buf = b.buf[:0]
 		b.pos = 0
 		b.eof = true
-		if b.allowEOF && err == io.EOF {
-			return false, err
-		}
-		_ = b.errorf("malformed PDF: reading at offset %d: %v", b.offset, err)
 		return false, err
 	}
 	b.offset += int64(n)
@@ -177,9 +167,7 @@ func (b *buffer) readToken() token {
 
 	default:
 		if isDelim(c) {
-			// b.errorf("unexpected delimiter %#q", rune(c))
-			return b.errorf("unexpected delimiter %#q", rune(c))
-			// return nil
+			return fmt.Sprintf("unexpected delimiter %#q", rune(c))
 		}
 		b.unreadByte()
 		return b.readKeyword()
@@ -204,7 +192,6 @@ func (b *buffer) readHexString() token {
 		}
 		x := unhex(c)<<4 | unhex(c2)
 		if x < 0 {
-			_ = b.errorf("malformed hex string %c %c %s", c, c2, b.buf[b.pos:])
 			break
 		}
 		tmp = append(tmp, byte(x))
@@ -245,8 +232,6 @@ Loop:
 		case '\\':
 			switch c = b.readByte(); c {
 			default:
-				// b.errorf("invalid escape sequence \\%c", c)
-				_ = b.errorf("invalid escape sequence \\%c", c)
 				tmp = append(tmp, '\\', c)
 			case 'n':
 				tmp = append(tmp, '\n')
@@ -277,9 +262,6 @@ Loop:
 					}
 					x = x*8 + int(c-'0')
 				}
-				if x > 255 {
-					b.errorf("invalid octal escape \\%03o", x)
-				}
 				tmp = append(tmp, byte(x))
 			}
 		}
@@ -298,10 +280,6 @@ func (b *buffer) readName() token {
 		}
 		if c == '#' {
 			x := unhex(b.readByte())<<4 | unhex(b.readByte())
-			if x < 0 {
-				// b.errorf("malformed name")
-				_ = b.errorf("malformed name")
-			}
 			tmp = append(tmp, byte(x))
 			continue
 		}
@@ -329,18 +307,10 @@ func (b *buffer) readKeyword() token {
 	case s == "false":
 		return false
 	case isInteger(s):
-		x, err := strconv.ParseInt(s, 10, 64)
-		if err != nil {
-			// b.errorf("invalid integer %s", s)
-			_ = b.errorf("invalid integer %s", s)
-		}
+		x, _ := strconv.ParseInt(s, 10, 64)
 		return x
 	case isReal(s):
-		x, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			// b.errorf("invalid real %s", s)
-			_ = b.errorf("invalid real %s", s)
-		}
+		x, _ := strconv.ParseFloat(s, 64)
 		return x
 	}
 	return keyword(string(tmp))
@@ -428,9 +398,7 @@ func (b *buffer) readObject() (object, error) {
 		case "[":
 			return b.readArray(), nil
 		}
-		// b.errorf("unexpected keyword %q parsing object", kw)
-		return nil, errors.New(b.errorf("unexpected keyword %q parsing object", kw))
-		// return nil
+		return nil, fmt.Errorf("unexpected keyword %q parsing object", kw)
 	}
 
 	if str, ok := tok.(string); ok && b.key != nil && b.objptr.id != 0 {
@@ -458,8 +426,6 @@ func (b *buffer) readObject() (object, error) {
 				if _, ok := obj.(stream); !ok {
 					tok4 := b.readToken()
 					if tok4 != keyword("endobj") {
-						// b.errorf("missing endobj after indirect object definition")
-						_ = b.errorf("missing endobj after indirect object definition")
 						b.unreadToken(tok4)
 					}
 				}
@@ -499,8 +465,6 @@ func (b *buffer) readDict() object {
 		}
 		n, ok := tok.(name)
 		if !ok {
-			// b.errorf("unexpected non-name key %T(%v) parsing dictionary", tok, tok)
-			_ = b.errorf("unexpected non-name key %T(%v) parsing dictionary", tok, tok)
 			continue
 		}
 		res, err := b.readObject()
@@ -528,8 +492,7 @@ func (b *buffer) readDict() object {
 	case '\n':
 		// ok
 	default:
-		// b.errorf("stream keyword not followed by newline")
-		return b.errorf("stream keyword not followed by newline")
+		return "stream keyword not followed by newline"
 	}
 
 	return stream{x, b.objptr, b.readOffset()}

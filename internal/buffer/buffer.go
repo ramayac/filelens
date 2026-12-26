@@ -66,6 +66,60 @@ func ValidatePathMode(path string, fi os.FileInfo) error {
 	return nil
 }
 
+// ReadHead validates path safety and reads up to n leading bytes (returning empty bytes for /dev/null).
+func ReadHead(path string, n int) ([]byte, os.FileInfo, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ValidatePathMode(path, fi); err != nil {
+		return nil, nil, err
+	}
+	if filepath.Clean(path) == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+		return nil, fi, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	readN, err := f.Read(buf)
+	if err != nil && err != io.EOF {
+		return nil, nil, err
+	}
+	return buf[:readN], fi, nil
+}
+
+// ReadFileBounded validates path safety and reads up to maxBytes, reporting whether the file exceeded maxBytes.
+func ReadFileBounded(path string, maxBytes int64) ([]byte, os.FileInfo, bool, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if err := ValidatePathMode(path, fi); err != nil {
+		return nil, nil, false, err
+	}
+	if filepath.Clean(path) == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+		return nil, fi, false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	truncated := false
+	if int64(len(raw)) > maxBytes {
+		raw = raw[:maxBytes]
+		truncated = true
+	}
+	return raw, fi, truncated, nil
+}
+
 // OpenFile opens path using read-only mmap (falling back to bounded reads for empty/FIFO files).
 // Transparently decompresses gzip files when gzip magic bytes (0x1f 0x8b) are detected.
 func OpenFile(path string) (*Buffer, error) {
@@ -375,6 +429,13 @@ func (b *Buffer) Done() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.done
+}
+
+// Err returns any read error encountered while streaming an async input source.
+func (b *Buffer) Err() error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.err
 }
 
 // Updates returns a channel notified when async streaming appends data.

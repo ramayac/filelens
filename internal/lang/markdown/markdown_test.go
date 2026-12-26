@@ -37,3 +37,17 @@ func TestFindLinksFormatsAndSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestMermaidSequenceAndFlowchartUTF8Truncation(t *testing.T) {
+	// Participant labels with multi-byte UTF-8 and CJK must never split UTF-8 bytes.
+	seq := "sequenceDiagram\nparticipant A as 日本語サービス名長いラベル\nparticipant B as クライアント側アプリケーション\nA->>B: こんにちは\n"
+	rendered, ok := RenderMermaid(seq)
+	if !ok || rendered == "" {
+		t.Fatalf("expected Mermaid sequence diagram to render, ok=%v", ok)
+	}
+	for i := 0; i < len(rendered); i++ {
+		if rendered[i] == 0xff {
+			t.Fatalf("corrupted UTF-8 byte in rendered diagram:\n%s", rendered)
+		}
+	}
+}

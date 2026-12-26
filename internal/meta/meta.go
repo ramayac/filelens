@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,51 +40,90 @@ type Info struct {
 	Tags       map[string]string `json:"tags,omitempty"`
 }
 
+const (
+	maxJPEGHeaderRead = 512 * 1024      // 512 KiB covers JPEG SOI + APP1 EXIF before SOS
+	maxPNGMetaRead    = 8 * 1024 * 1024 // 8 MiB covers IHDR/pHYs/tEXt/zTXt/iTXt/eXIf chunks
+	maxTorrentRead    = 16 * 1024 * 1024
+)
+
 // Extract inspects path (and optional pre-read bytes) and builds a unified Info.
+// For files on disk (data == nil), it uses io.ReaderAt / header reads / mmap so large
+// archives, books, PDFs, media, and logs are inspected without loading 64 MiB into RAM.
 func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
-	var modTime string
-	var fileSize int64
 	if path != "" && data == nil {
-		fi, err := os.Stat(path)
-		if err != nil {
-			return nil, err
+		return extractFromDisk(path, reg)
+	}
+	info := &Info{
+		File:       path,
+		FileSize:   int64(len(data)),
+		Properties: make(map[string]string),
+		Tags:       make(map[string]string),
+	}
+	if archive.IsISOAt(bytes.NewReader(data)) {
+		if listing, err := archive.FromISOBytes(path, data); err == nil {
+			return isoMetaInfo(path, info.FileSize, "", listing), nil
 		}
-		if err := buffer.ValidatePathMode(path, fi); err != nil {
-			return nil, err
+	}
+	if torrent.Sniff(path, data) {
+		if ti, err := torrent.Parse(data); err == nil {
+			fillTorrentMeta(info, ti)
+			return info, nil
 		}
-		modTime = fi.ModTime().UTC().Format(time.RFC3339)
-		fileSize = fi.Size()
+	}
+	if pdfview.Sniff(data) {
+		if doc, err := pdfview.ParseReaderAt(path, bytes.NewReader(data), int64(len(data)), false); err == nil {
+			fillPDFMeta(info, doc)
+			return info, nil
+		}
+	}
+	if _, ok := audio.SniffFormat(path, data); ok {
+		if ai, err := audio.Parse(path, data); err == nil {
+			fillAudioMeta(info, ai)
+			return info, nil
+		}
+	}
+	if imgFmt, ok := imageview.SniffFormat(data); ok {
+		info.Format = imgFmt
+		extractImageMeta(imgFmt, data, info)
+		return info, nil
+	}
+	if epub.Sniff(path, data) {
+		if book, err := epub.ParseReaderAt(path, bytes.NewReader(data), int64(len(data)), false); err == nil {
+			fillEPUBMeta(info, book)
+			return info, nil
+		}
+	}
+	if archive.IsZip(data) {
+		if listing, err := archive.FromBytes(path, data); err == nil {
+			fillZipMeta(info, listing)
+			return info, nil
+		}
+	}
+	fillBufferMeta(path, buffer.FromBytes(path, data), reg, info)
+	return info, nil
+}
 
-		if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
-			return &Info{
-				File:       path,
-				Format:     "Plain Text",
-				FileSize:   0,
-				ModTime:    modTime,
-				Properties: map[string]string{"lines": "0", "line_endings": "None"},
-			}, nil
-		}
-
-		// Handle ISO 9660 on disk via io.ReaderAt without loading multi-GB images into RAM.
-		if archive.IsISOFile(path) {
-			if listing, err := archive.OpenISO(path); err == nil {
-				defer listing.Close()
-				return isoMetaInfo(path, fileSize, modTime, listing), nil
-			}
-		}
-
-		// Bounded read for other formats (defends against multi-GB files or FIFOs).
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		data, err = io.ReadAll(io.LimitReader(f, buffer.MaxNonRegularBytes))
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		fileSize = int64(len(data))
+func extractFromDisk(path string, reg *lang.Registry) (*Info, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	modTime := fi.ModTime().UTC().Format(time.RFC3339)
+	if fi.IsDir() {
+		return extractDirMeta(path, modTime)
+	}
+	if err := buffer.ValidatePathMode(path, fi); err != nil {
+		return nil, err
+	}
+	fileSize := fi.Size()
+	if filepath.Clean(path) == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
+		return &Info{
+			File:       path,
+			Format:     "Plain Text",
+			FileSize:   0,
+			ModTime:    modTime,
+			Properties: map[string]string{"lines": "0", "line_endings": "None"},
+		}, nil
 	}
 
 	info := &Info{
@@ -94,126 +134,221 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 		Tags:       make(map[string]string),
 	}
 
-	// 0. ISO 9660 (in-memory bytes)
-	if archive.IsISOAt(bytes.NewReader(data)) {
-		if listing, err := archive.FromISOBytes(path, data); err == nil {
-			return isoMetaInfo(path, fileSize, modTime, listing), nil
+	if fi.Mode().IsRegular() {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+
+		if archive.IsISOAt(f) {
+			if listing, err := archive.OpenISO(path); err == nil {
+				defer listing.Close()
+				return isoMetaInfo(path, fileSize, modTime, listing), nil
+			}
+		}
+
+		var headBuf [8192]byte
+		hn, _ := f.ReadAt(headBuf[:], 0)
+		head := headBuf[:hn]
+
+		if torrent.Sniff(path, head) {
+			raw, err := io.ReadAll(io.LimitReader(f, maxTorrentRead))
+			if err == nil {
+				if ti, err := torrent.Parse(raw); err == nil {
+					fillTorrentMeta(info, ti)
+					return info, nil
+				}
+			}
+		}
+		if pdfview.Sniff(head) {
+			if doc, err := pdfview.ParseReaderAt(path, f, fileSize, false); err == nil {
+				pdfview.EnrichFromPoppler(path, doc)
+				fillPDFMeta(info, doc)
+				return info, nil
+			}
+		}
+		if _, ok := audio.SniffFormat(path, head); ok {
+			if ai, err := audio.ParseReaderAt(path, f, fileSize); err == nil {
+				fillAudioMeta(info, ai)
+				return info, nil
+			}
+		}
+		if imgFmt, ok := imageview.SniffFormat(head); ok {
+			info.Format = imgFmt
+			limit := int64(maxJPEGHeaderRead)
+			if imgFmt == "PNG" {
+				limit = maxPNGMetaRead
+			}
+			if raw, err := io.ReadAll(io.LimitReader(f, limit)); err == nil {
+				extractImageMeta(imgFmt, raw, info)
+				return info, nil
+			}
+		}
+		if epub.Sniff(path, head) {
+			if book, err := epub.ParseReaderAt(path, f, fileSize, false); err == nil {
+				fillEPUBMeta(info, book)
+				return info, nil
+			}
+		}
+		if archive.IsZip(head) {
+			if listing, err := archive.Open(path); err == nil {
+				defer listing.Close()
+				fillZipMeta(info, listing)
+				return info, nil
+			}
 		}
 	}
 
-	// 0b. BitTorrent (.torrent)
-	if torrent.Sniff(path, data) {
-		if ti, err := torrent.Parse(data); err == nil {
-			info.Format = "Torrent"
-			info.Properties["info_hash"] = ti.InfoHash
-			info.Properties["total_size"] = archive.HumanSize(uint64(max(ti.TotalSize, 0)))
-			info.Properties["files"] = strconv.Itoa(len(ti.Files))
-			if ti.PieceLength > 0 {
-				info.Properties["piece_length"] = archive.HumanSize(uint64(ti.PieceLength))
-				info.Properties["pieces"] = strconv.Itoa(ti.PieceCount)
+	buf, err := buffer.OpenFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer buf.Close()
+	if !fi.Mode().IsRegular() {
+		info.FileSize = buf.Size()
+	}
+	fillBufferMeta(path, buf, reg, info)
+	return info, nil
+}
+
+func extractDirMeta(path, modTime string) (*Info, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	truncated := false
+	if len(entries) > archive.MaxEntries {
+		entries = entries[:archive.MaxEntries]
+		truncated = true
+	}
+	var dirs, files, symlinks int
+	var totalBytes int64
+	statFiles := len(entries) <= 10_000
+	for _, de := range entries {
+		typ := de.Type()
+		switch {
+		case de.IsDir():
+			dirs++
+		case typ&os.ModeSymlink != 0:
+			symlinks++
+		default:
+			files++
+			if statFiles {
+				if fi, err := de.Info(); err == nil {
+					totalBytes += fi.Size()
+				}
 			}
-			if ti.Private {
-				info.Properties["private"] = "true"
-			}
-			if ti.Name != "" {
-				info.Tags["name"] = ti.Name
-			}
-			if ti.Announce != "" {
-				info.Tags["announce"] = ti.Announce
-			}
-			if ti.Comment != "" {
-				info.Tags["comment"] = ti.Comment
-			}
-			if ti.CreatedBy != "" {
-				info.Tags["created_by"] = ti.CreatedBy
-			}
-			return info, nil
 		}
 	}
-
-	// 0c. PDF (%PDF-)
-	if pdfview.Sniff(data) {
-		if doc, err := pdfview.Parse(path, data); err == nil {
-			info.Format = "PDF"
-			info.Properties["pages"] = strconv.Itoa(doc.NumPages)
-			if doc.Version != "" {
-				info.Properties["pdf_version"] = doc.Version
-			}
-			maps.Copy(info.Tags, doc.Tags)
-			return info, nil
-		}
+	props := map[string]string{
+		"entries": strconv.Itoa(len(entries)),
+		"dirs":    strconv.Itoa(dirs),
+		"files":   strconv.Itoa(files),
 	}
-
-	// 1. Audio (MP3 / FLAC)
-	if _, ok := audio.SniffFormat(path, data); ok {
-		if ai, err := audio.Parse(path, data); err == nil {
-			info.Format = ai.Format
-			if ai.Duration > 0 {
-				info.Properties["duration"] = ai.Duration.Truncate(time.Millisecond).String()
-			}
-			if ai.SampleRate > 0 {
-				info.Properties["sample_rate"] = fmt.Sprintf("%d Hz", ai.SampleRate)
-			}
-			if ai.BitsPerSample > 0 {
-				info.Properties["bit_depth"] = fmt.Sprintf("%d-bit", ai.BitsPerSample)
-			}
-			if ai.Channels > 0 {
-				info.Properties["channels"] = strconv.Itoa(ai.Channels)
-			}
-			if ai.BitrateKbps > 0 {
-				info.Properties["bitrate"] = fmt.Sprintf("%d kbps", ai.BitrateKbps)
-			}
-			if len(ai.CoverData) > 0 {
-				info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", ai.CoverMIME, archive.HumanSize(uint64(len(ai.CoverData))))
-			}
-			maps.Copy(info.Tags, ai.Tags)
-			return info, nil
-		}
+	if symlinks > 0 {
+		props["symlinks"] = strconv.Itoa(symlinks)
 	}
-
-	// 2. Images (PNG / JPEG / GIF / WebP)
-	if imgFmt, ok := imageview.SniffFormat(data); ok {
-		info.Format = imgFmt
-		extractImageMeta(imgFmt, data, info)
-		return info, nil
+	if truncated {
+		props["truncated"] = "true"
 	}
+	return &Info{
+		File:       path,
+		Format:     "Directory",
+		FileSize:   totalBytes,
+		ModTime:    modTime,
+		Properties: props,
+	}, nil
+}
 
-	// 2b. EPUB books (before generic ZIP because EPUB is a ZIP container)
-	if epub.Sniff(path, data) {
-		if book, err := epub.Parse(path, data); err == nil {
-			info.Format = "EPUB"
-			info.Properties["chapters"] = strconv.Itoa(len(book.Chapters))
-			if len(book.CoverData) > 0 {
-				info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", book.CoverMIME, archive.HumanSize(uint64(len(book.CoverData))))
-			}
-			maps.Copy(info.Tags, book.Tags)
-			return info, nil
-		}
+func fillTorrentMeta(info *Info, ti *torrent.Info) {
+	info.Format = "Torrent"
+	info.Properties["info_hash"] = ti.InfoHash
+	info.Properties["total_size"] = archive.HumanSize(uint64(max(ti.TotalSize, 0)))
+	info.Properties["files"] = strconv.Itoa(len(ti.Files))
+	if ti.PieceLength > 0 {
+		info.Properties["piece_length"] = archive.HumanSize(uint64(ti.PieceLength))
+		info.Properties["pieces"] = strconv.Itoa(ti.PieceCount)
 	}
-
-	// 3. Zip archives
-	if archive.IsZip(data) {
-		if listing, err := archive.FromBytes(path, data); err == nil {
-			info.Format = "ZIP"
-			info.Properties["entries"] = strconv.Itoa(len(listing.Entries))
-			info.Properties["uncompressed_size"] = archive.HumanSize(listing.TotalRaw)
-			info.Properties["compressed_size"] = archive.HumanSize(listing.TotalCompressed)
-			if listing.TotalRaw > 0 {
-				ratio := 100.0 - (float64(listing.TotalCompressed)*100.0)/float64(listing.TotalRaw)
-				info.Properties["compression_ratio"] = fmt.Sprintf("%.1f%%", ratio)
-			}
-			if listing.Comment != "" {
-				info.Tags["comment"] = listing.Comment
-			}
-			return info, nil
-		}
+	if ti.Private {
+		info.Properties["private"] = "true"
 	}
+	if ti.Name != "" {
+		info.Tags["name"] = ti.Name
+	}
+	if ti.Announce != "" {
+		info.Tags["announce"] = ti.Announce
+	}
+	if ti.Comment != "" {
+		info.Tags["comment"] = ti.Comment
+	}
+	if ti.CreatedBy != "" {
+		info.Tags["created_by"] = ti.CreatedBy
+	}
+}
 
-	// 4. Text / Code / Binary fallback
-	buf := buffer.FromBytes(path, data)
+func fillPDFMeta(info *Info, doc *pdfview.Document) {
+	info.Format = "PDF"
+	info.Properties["pages"] = strconv.Itoa(doc.NumPages)
+	if doc.Version != "" {
+		info.Properties["pdf_version"] = doc.Version
+	}
+	maps.Copy(info.Tags, doc.Tags)
+}
+
+func fillAudioMeta(info *Info, ai *audio.Info) {
+	info.Format = ai.Format
+	if ai.Duration > 0 {
+		info.Properties["duration"] = ai.Duration.Truncate(time.Millisecond).String()
+	}
+	if ai.SampleRate > 0 {
+		info.Properties["sample_rate"] = fmt.Sprintf("%d Hz", ai.SampleRate)
+	}
+	if ai.BitsPerSample > 0 {
+		info.Properties["bit_depth"] = fmt.Sprintf("%d-bit", ai.BitsPerSample)
+	}
+	if ai.Channels > 0 {
+		info.Properties["channels"] = strconv.Itoa(ai.Channels)
+	}
+	if ai.BitrateKbps > 0 {
+		info.Properties["bitrate"] = fmt.Sprintf("%d kbps", ai.BitrateKbps)
+	}
+	if len(ai.CoverData) > 0 {
+		info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", ai.CoverMIME, archive.HumanSize(uint64(len(ai.CoverData))))
+	}
+	maps.Copy(info.Tags, ai.Tags)
+}
+
+func fillEPUBMeta(info *Info, book *epub.Book) {
+	info.Format = "EPUB"
+	info.Properties["chapters"] = strconv.Itoa(len(book.Chapters))
+	if len(book.CoverData) > 0 {
+		info.Properties["cover_art"] = fmt.Sprintf("%s (%s)", book.CoverMIME, archive.HumanSize(uint64(len(book.CoverData))))
+	}
+	maps.Copy(info.Tags, book.Tags)
+}
+
+func fillZipMeta(info *Info, listing *archive.Listing) {
+	info.Format = "ZIP"
+	info.Properties["entries"] = strconv.Itoa(listing.TotalEntries)
+	info.Properties["uncompressed_size"] = archive.HumanSize(listing.TotalRaw)
+	info.Properties["compressed_size"] = archive.HumanSize(listing.TotalCompressed)
+	if listing.TotalRaw > 0 {
+		ratio := 100.0 - (float64(listing.TotalCompressed)*100.0)/float64(listing.TotalRaw)
+		info.Properties["compression_ratio"] = fmt.Sprintf("%.1f%%", ratio)
+	}
+	if listing.Truncated {
+		info.Properties["truncated"] = "true"
+	}
+	if listing.Comment != "" {
+		info.Tags["comment"] = listing.Comment
+	}
+}
+
+func fillBufferMeta(path string, buf *buffer.Buffer, reg *lang.Registry, info *Info) {
 	if buf.IsBinary() {
 		info.Format = "Binary"
-		return info, nil
+		return
 	}
 	var firstLine []byte
 	if buf.LineCount() > 0 {
@@ -226,7 +361,6 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 	info.Format = detected.Name()
 	info.Properties["lines"] = strconv.Itoa(buf.LineCount())
 	info.Properties["line_endings"] = buf.LineEnding()
-	return info, nil
 }
 
 func extractImageMeta(imgFmt string, data []byte, info *Info) {

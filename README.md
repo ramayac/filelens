@@ -33,7 +33,7 @@ ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
 
 ### Release Archive
 
-Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases):
+Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases).
 
 ### Optional: Visual PDF Page Rendering
 
@@ -51,11 +51,12 @@ sudo apt-get install -y --no-install-recommends poppler-utils
 
 ### Copying Text
 
-Mouse capture is off by default (I'll turn it on in release 0.7 probably), so you can select text normally and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux). Press `l` to hide line numbers before selecting multiple lines. When `--mouse` is active, hold `Shift` while dragging to select text.
+Mouse capture is off by default, so you can select text normally and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux). Press `l` to hide line numbers before selecting multiple lines. When `--mouse` is active, hold `Shift` while dragging to select text.
 
 ## Usage
 
 ```bash
+fl                          # Open read-only directory browser in current folder
 fl main.go                  # Interactive pager with syntax highlighting
 fl -b photo1.jpg            # Browse mode: ←/→ step sibling files, Home/u opens parent dir
 fl ./internal               # Read-only directory browser
@@ -78,7 +79,7 @@ Press `?` inside FileLens for the built-in help overlay, or see [Keybindings](wi
 
 Settings can be set via environment variables or CLI flags (flags take precedence):
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
 See the [Project Wiki](wiki/index.md) for architecture, runbooks, and [Supported Files](wiki/architectures/supported-files.md).
 

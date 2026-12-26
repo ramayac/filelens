@@ -59,7 +59,14 @@ func Sniff(filename string, head []byte) bool {
 
 // Parse extracts OPF metadata, optional cover art, and ordered spine chapters from raw EPUB bytes.
 func Parse(name string, data []byte) (*Book, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	return ParseReaderAt(name, bytes.NewReader(data), int64(len(data)), true)
+}
+
+// ParseReaderAt reads an EPUB from an io.ReaderAt (such as an *os.File on disk without loading
+// the full archive into RAM). When includeChapters is false, only OPF metadata, cover size, and
+// spine chapter count are extracted for fast -m/--json inspection.
+func ParseReaderAt(name string, r io.ReaderAt, size int64, includeChapters bool) (*Book, error) {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, fmt.Errorf("open epub zip: %w", err)
 	}
@@ -134,6 +141,17 @@ func Parse(name string, data []byte) (*Book, error) {
 				book.CoverMIME = coverItem.mediaType
 			}
 		}
+	}
+
+	if !includeChapters {
+		for _, idref := range pkg.spine {
+			if item, ok := pkg.manifest[idref]; ok {
+				if _, ok := files[resolveHref(item.href)]; ok {
+					book.Chapters = append(book.Chapters, Chapter{Title: item.id})
+				}
+			}
+		}
+		return book, nil
 	}
 
 	// Extract chapters in spine order.

@@ -26,6 +26,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | :--- | :--- |
 | `j` / `k`, `↑` / `↓` | Scroll line down / up |
 | `Space` / `b`, `PgDn` / `PgUp` | Page down / up |
+| `H` / `L` | Scroll horizontally left / right (works even in `-b` browse mode) |
 | `g` / `G` | Jump to top / bottom (`G` enables live follow mode) |
 | `l` | Toggle line numbers |
 | `w` | Toggle word wrap (`[wrap]`) |
@@ -41,6 +42,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `/` | Smartcase search (`[i/N]` match counter) |
 | `n` / `N` | Next / previous search match |
 | `f` | Filter visible lines by pattern |
+| `Esc` | Dismiss link focus, active line filter, or search highlight |
 
 ## Navigation & Browse Mode
 
@@ -50,7 +52,8 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `Enter` | Open focused local link (strictly `.md`/`.markdown`/`.mdx`, `#heading`, or `README.md` dir from Markdown) or copy external/non-md link via OSC 52 |
 | `Home` / `Ctrl-O` / `[` | Go back to previous page or directory view |
 | `]` | Go forward in history |
-| `←` / `→` | Step to previous / next sibling file (in `-b` browse mode) |
+| `{` / `}` | Step to previous / next CLI file argument across all viewers |
+| `←` / `→` | Step to previous / next sibling file (in `-b` browse mode at column 0) |
 | `Home` / `u` | Return to parent directory browser (in `-b` browse mode) |
 
 ## Directory Browser (`fl <dir>`)

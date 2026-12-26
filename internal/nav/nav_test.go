@@ -7,6 +7,7 @@ import (
 
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/term"
 )
 
 func TestHistoryBackForward(t *testing.T) {
@@ -154,5 +155,17 @@ func TestResolveMarkdownStrictPolicy(t *testing.T) {
 		if status != tc.status {
 			t.Errorf("Resolve(%q) = (%+v, %v), want status %v", tc.link.Target, res, status, tc.status)
 		}
+	}
+}
+
+func TestMatchBrowseKeyMultiFile(t *testing.T) {
+	if act, ok := MatchBrowseKey(term.KeyEvent{Kind: term.KeyRune, Rune: '}'}, false, true, false); !ok || act != BrowseNextFile {
+		t.Errorf("expected BrowseNextFile when multiFile=true, got (%v, %v)", act, ok)
+	}
+	if act, ok := MatchBrowseKey(term.KeyEvent{Kind: term.KeyRune, Rune: '{'}, false, true, false); !ok || act != BrowsePrevFile {
+		t.Errorf("expected BrowsePrevFile when multiFile=true, got (%v, %v)", act, ok)
+	}
+	if _, ok := MatchBrowseKey(term.KeyEvent{Kind: term.KeyRune, Rune: '}'}, false, false, false); ok {
+		t.Error("did not expect } to match when multiFile=false")
 	}
 }

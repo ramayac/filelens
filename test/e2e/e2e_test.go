@@ -632,3 +632,82 @@ func TestE2EHelpOverlaySpotPopupAndYank(t *testing.T) {
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }
+
+func TestE2EDirectoryModesBareCLIAndMultiFileStepping(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+
+	pngPath := filepath.Join(dir, "01_pic.png")
+	var pb bytes.Buffer
+	_ = png.Encode(&pb, image.NewRGBA(image.Rect(0, 0, 6, 4)))
+	if err := os.WriteFile(pngPath, pb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	txtPath := filepath.Join(dir, "02_notes.txt")
+	if err := os.WriteFile(txtPath, []byte("ALPHA_LINE\nBETA_FILTER_TARGET\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Directory -m --json and --cat modes
+	dirMetaOut, err := exec.Command(bin, "-m", "--json", dir).CombinedOutput()
+	if err != nil || !strings.Contains(string(dirMetaOut), `"format": "Directory"`) {
+		t.Fatalf("directory -m --json failed: %v\n%s", err, dirMetaOut)
+	}
+	dirCatOut, err := exec.Command(bin, "--no-color", "--cat", dir).CombinedOutput()
+	if err != nil || !strings.Contains(string(dirCatOut), "01_pic.png") || !strings.Contains(string(dirCatOut), "02_notes.txt") {
+		t.Fatalf("directory --cat failed: %v\n%s", err, dirCatOut)
+	}
+
+	// 2. Multi-file --cat prints ==> file <== headers
+	multiCat, err := exec.Command(bin, "--no-color", "--cat", txtPath, txtPath).CombinedOutput()
+	if err != nil || !strings.Contains(string(multiCat), "==> "+txtPath+" <==") {
+		t.Fatalf("multi-file --cat missing header: %v\n%s", err, multiCat)
+	}
+
+	// 3. Bare `fl` with no file args in an interactive PTY opens current working directory "."
+	bareCmd := exec.Command(bin, "--no-color")
+	bareCmd.Dir = dir
+	bareCmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	ptmx, err := pty.StartWithSize(bareCmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("pty.StartWithSize bare fl: %v", err)
+	}
+	bareS := &ptySession{t: t, cmd: bareCmd, f: ptmx}
+	go func() {
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := ptmx.Read(tmp)
+			if n > 0 {
+				bareS.mu.Lock()
+				bareS.buf.Write(tmp[:n])
+				bareS.mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	bareS.waitFor("DIR:", 2*time.Second)
+	bareS.waitFor("01_pic.png", 2*time.Second)
+	bareS.send("q")
+	bareS.waitExit(2 * time.Second)
+
+	// 4. Multi-file interactive stepping ('}' from image viewer into text pager, filter + Esc clear)
+	ms := startPTY(t, "--no-color", pngPath, txtPath)
+	ms.waitFor("01_pic.png", 2*time.Second)
+	ms.send("}")
+	ms.waitFor("ALPHA_LINE", 2*time.Second)
+	ms.waitFor("(2/2)", 2*time.Second)
+
+	// Filter to BETA_FILTER_TARGET, then press Esc to clear filter and reveal ALPHA_LINE again
+	ms.send("fBETA_FILTER_TARGET\r")
+	ms.waitFor("[filter:BETA_FILTER_TARGET (1)]", 2*time.Second)
+	ms.send("\x1b")
+	ms.waitFor("filter cleared", 2*time.Second)
+
+	// '{' steps back to 01_pic.png, then 'q' exits
+	ms.send("{")
+	ms.waitFor("01_pic.png", 2*time.Second)
+	ms.send("q")
+	ms.waitExit(2 * time.Second)
+}

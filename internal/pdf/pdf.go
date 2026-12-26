@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/ramayac/filelens/internal/config"
 	imageview "github.com/ramayac/filelens/internal/image"
-	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/nav"
 	pdf "github.com/ramayac/filelens/internal/pdf/gopdf"
 	"github.com/ramayac/filelens/internal/term"
@@ -46,7 +46,15 @@ func Sniff(head []byte) bool {
 // Parse extracts PDF version, Info dictionary tags, page count, and per-page text in pure Go.
 // Recovers safely from malformed or unsupported PDFs without panicking.
 func Parse(name string, data []byte) (doc *Document, retErr error) {
-	if !Sniff(data) {
+	return ParseReaderAt(name, bytes.NewReader(data), int64(len(data)), true)
+}
+
+// ParseReaderAt inspects a PDF via io.ReaderAt without reading the full file into memory.
+// When extractText is false, only the PDF version, Info tags, and page count are extracted.
+func ParseReaderAt(name string, r io.ReaderAt, size int64, extractText bool) (doc *Document, retErr error) {
+	var head [32]byte
+	n, _ := r.ReadAt(head[:], 0)
+	if !Sniff(head[:n]) {
 		return nil, errors.New("not a PDF file")
 	}
 	doc = &Document{
@@ -55,18 +63,18 @@ func Parse(name string, data []byte) (doc *Document, retErr error) {
 	}
 
 	// Parse %PDF-x.y header version
-	if nl := bytes.IndexAny(data[:min(len(data), 32)], "\r\n"); nl > 5 {
-		doc.Version = strings.TrimSpace(string(data[5:nl]))
+	if nl := bytes.IndexAny(head[:n], "\r\n"); nl > 5 {
+		doc.Version = strings.TrimSpace(string(head[5:nl]))
 	}
 
 	defer func() {
-		if r := recover(); r != nil {
-			doc.ParseErr = fmt.Sprintf("pure-Go parser could not read this PDF (%v)", r)
+		if rec := recover(); rec != nil {
+			doc.ParseErr = fmt.Sprintf("pure-Go parser could not read this PDF (%v)", rec)
 			retErr = nil
 		}
 	}()
 
-	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := pdf.NewReader(r, size)
 	if err != nil {
 		doc.ParseErr = err.Error()
 		return doc, nil
@@ -86,6 +94,9 @@ func Parse(name string, data []byte) (doc *Document, retErr error) {
 	}
 
 	doc.NumPages = reader.NumPage()
+	if !extractText {
+		return doc, nil
+	}
 	limit := doc.NumPages
 	if limit > maxPDFTextPages {
 		limit = maxPDFTextPages
@@ -275,106 +286,69 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 }
 
 // RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
-func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) (nav.BrowseAction, error) {
+func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
 	if doc.NumPages <= 0 {
 		return nav.BrowseSwitchToText, nil
 	}
-	theme := lang.GetTheme(cfg.Theme)
-	proto := imageview.DetectProtocol()
-	scaleMode := imageview.ModeFit
 	curPage := 1
-	showHelp := false
-	statusMsg := ""
+	cachedPage := 0
+	var cachedImg image.Image
+	var cachedKittyB64 string
+	isKitty := imageview.DetectProtocol() == imageview.ProtocolKitty && !cfg.NoColor
 
-	if proto == imageview.ProtocolKitty && !cfg.NoColor {
-		defer func() {
-			_, _ = tty.Out().Write([]byte(imageview.KittyClearSeq))
-		}()
+	helpLines := []string{
+		"n / p, j / k     Next / previous page",
+		"g / G            First / last page",
+		"z                Cycle scale mode (fit, wide, orig)",
+		"v                Switch back to text view",
+		"y                Copy file path (OSC 52)",
+		"← / →            Prev / next sibling (Browse Mode)",
+		"Home / u         Parent folder (Browse Mode)",
 	}
-
-	render := func() error {
-		w, h := tty.Size()
-		bodyH := max(h-1, 1)
-
-		pngBytes, err := RenderPagePNG(pdfPath, curPage)
-		if err != nil {
-			return err
-		}
-		img, _, err := image.Decode(bytes.NewReader(pngBytes))
-		if err != nil {
-			return err
-		}
-
-		scr := term.NewScreen(tty.Out())
-		scr.BeginFrame()
-		dst := scr.Buf()
-		if proto == imageview.ProtocolKitty && !cfg.NoColor {
-			dst.WriteString(imageview.KittyClearSeq)
-		}
-		dst.WriteString(term.ClearScreen)
-
-		if showHelp {
-			for i := 0; i < bodyH; i++ {
-				dst.WriteString(term.ClearEOL + "\r\n")
-			}
-		} else {
-			imageview.WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
-		}
-
-		hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
-		if cfg.Browse {
-			hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
-		}
-		status := fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
-		if statusMsg != "" {
-			status = " " + statusMsg
-		}
-		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
-		if showHelp {
-			term.RenderOverlay(dst, w, h, "Visual PDF Help", []string{
-				"n / p, j / k     Next / previous page",
-				"g / G            First / last page",
-				"z                Cycle scale mode (fit, wide, orig)",
-				"v                Switch back to text view",
-				"y                Copy file path (OSC 52)",
-				"← / →            Prev / next sibling (Browse Mode)",
-				"Home / u         Parent folder (Browse Mode)",
-				"q / Esc          Quit",
-			}, "Press ?, Esc, or q to close", cfg.NoColor)
-		}
-		return scr.EndFrame()
+	if multiFile {
+		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
 	}
+	helpLines = append(helpLines, "q / Esc          Quit")
 
-	if err := render(); err != nil {
-		return nav.BrowseSwitchToText, err
-	}
-
-	keyCh := tty.Keys()
-	resizeCh := tty.ResizeCh()
-	for {
-		select {
-		case <-resizeCh:
-			if err := render(); err != nil {
-				return nav.BrowseQuit, err
+	return imageview.RunViewer(tty, cfg, imageview.ViewerSpec{
+		Path:       pdfPath,
+		HelpTitle:  "Visual PDF Help",
+		HelpLines:  helpLines,
+		UpIsParent: false,
+		MultiFile:  multiFile,
+		InitialErr: nav.BrowseSwitchToText,
+		PrepareFrame: func() error {
+			if cachedPage == curPage && cachedImg != nil {
+				return nil
 			}
-		case ev, ok := <-keyCh:
-			if !ok {
-				return nav.BrowseQuit, nil
+			pngBytes, err := RenderPagePNG(pdfPath, curPage)
+			if err != nil {
+				return err
 			}
-			statusMsg = ""
-			if showHelp {
-				if ev.Kind == term.KeyCtrlC {
-					return nav.BrowseQuit, nil
-				}
-				showHelp = false
-				if err := render(); err != nil {
-					return nav.BrowseQuit, err
-				}
-				continue
+			img, _, err := imageview.DecodeSafe(pngBytes)
+			if err != nil {
+				return err
 			}
-			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, false); ok {
-				return act, nil
+			cachedPage = curPage
+			cachedImg = img
+			cachedKittyB64 = ""
+			if isKitty {
+				cachedKittyB64, _ = imageview.KittyBase64(img, pngBytes)
 			}
+			return nil
+		},
+		RenderBody: func(dst *bytes.Buffer, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
+			imageview.WriteFrameCached(dst, cachedImg, cachedKittyB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
+			hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
+			if cfg.Browse {
+				hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+			}
+			if multiFile {
+				hints = "{/}:file  " + hints
+			}
+			return fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
+		},
+		OnKey: func(ev term.KeyEvent, _ *imageview.ScaleMode) (nav.BrowseAction, bool) {
 			switch ev.Kind {
 			case term.KeyPgDn, term.KeyDown:
 				if curPage < doc.NumPages {
@@ -386,15 +360,8 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 				}
 			case term.KeyRune:
 				switch ev.Rune {
-				case '?':
-					showHelp = true
-				case 'y':
-					_ = term.CopyOSC52(tty.Out(), pdfPath)
-					statusMsg = "copied path: " + filepath.Base(pdfPath)
 				case 'v':
-					return nav.BrowseSwitchToText, nil
-				case 'z':
-					scaleMode = (scaleMode + 1) % 3
+					return nav.BrowseSwitchToText, true
 				case 'n', ' ', 'j':
 					if curPage < doc.NumPages {
 						curPage++
@@ -409,9 +376,7 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config) 
 					curPage = doc.NumPages
 				}
 			}
-			if err := render(); err != nil {
-				return nav.BrowseQuit, err
-			}
-		}
-	}
+			return nav.BrowseQuit, false
+		},
+	})
 }
