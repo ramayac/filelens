@@ -26,7 +26,7 @@ const (
 	BrowseSwitchToText
 )
 
-// MatchBrowseKey maps common quit, sibling/parent browse, and multi-file ({/}) keys shared by non-pager viewers.
+// MatchBrowseKey handles shared quit, sibling, parent-folder, and multi-file navigation shortcuts.
 func MatchBrowseKey(ev term.KeyEvent, browse, multiFile, upIsParent bool) (BrowseAction, bool) {
 	switch ev.Kind {
 	case term.KeyCtrlC, term.KeyEsc:
