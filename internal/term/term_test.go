@@ -155,3 +155,48 @@ func TestWordWrapRanges(t *testing.T) {
 		t.Errorf("empty wrap: got %+v", empty)
 	}
 }
+
+func TestTruncateColsAndSliceBytesASCIIFastPath(t *testing.T) {
+	// Grapheme-safe truncation with wide CJK and emoji characters
+	got, w := TruncateCols("日本語テスト", 7)
+	if got != "日本語…" || w != 7 {
+		t.Errorf("TruncateCols CJK: got (%q, %d), want (\"日本語…\", 7)", got, w)
+	}
+	if s, w := TruncateCols("short", 10); s != "short" || w != 5 {
+		t.Errorf("TruncateCols short: got (%q, %d)", s, w)
+	}
+	if s, w := TruncateCols("wide", 1); s != "…" || w != 1 {
+		t.Errorf("TruncateCols(1): got (%q, %d)", s, w)
+	}
+	if s, w := TruncateCols("wide", 0); s != "" || w != 0 {
+		t.Errorf("TruncateCols(0): got (%q, %d)", s, w)
+	}
+
+	// SliceBytesColsRange ASCII fast-path and out-of-range startCol
+	line := []byte("0123456789abcdef")
+	vis, used, sb, eb := SliceBytesColsRange(line, 4, 6)
+	if string(vis) != "456789" || used != 6 || sb != 4 || eb != 10 {
+		t.Errorf("SliceBytesColsRange(4,6): got (%q, %d, %d, %d)", vis, used, sb, eb)
+	}
+	vis2, used2, sb2, eb2 := SliceBytesColsRange(line, 50, 6)
+	if len(vis2) != 0 || used2 != 0 || sb2 != len(line) || eb2 != len(line) {
+		t.Errorf("SliceBytesColsRange past end: got (%q, %d, %d, %d)", vis2, used2, sb2, eb2)
+	}
+
+	// ClassifyFile shared extension categories (including .heic)
+	if ClassifyFile("photo.HEIC") != CatImage || ClassifyFile("archive.iso") != CatArchive || ClassifyFile("song.flac") != CatAudio {
+		t.Error("unexpected ClassifyFile category results")
+	}
+}
+
+func BenchmarkSliceBytesColsRangeASCII(b *testing.B) {
+	line := bytes.Repeat([]byte("abcdefghij"), 10_000) // 100 KB minified ASCII line
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, used, _, _ := SliceBytesColsRange(line, 0, 120)
+		if used != 120 {
+			b.Fatal(used)
+		}
+	}
+}

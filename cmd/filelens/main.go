@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,16 +13,14 @@ import (
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
-	"github.com/ramayac/filelens/internal/epub"
+	"github.com/ramayac/filelens/internal/fsnav"
 	"github.com/ramayac/filelens/internal/guard"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/all"
 	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/pager"
-	pdfview "github.com/ramayac/filelens/internal/pdf"
 	"github.com/ramayac/filelens/internal/term"
-	"github.com/ramayac/filelens/internal/torrent"
 	"github.com/ramayac/filelens/internal/upgrade"
 )
 
@@ -49,11 +49,17 @@ func run(args []string) int {
 		return 0
 	}
 	if cfg.Upgrade {
-		if _, err := upgrade.RunWithOptions(upgrade.Options{
+		rep, err := upgrade.RunWithOptions(upgrade.Options{
 			FromSource:         cfg.FromSource,
 			RequireAttestation: cfg.RequireAttestation,
 			CurrentVersion:     version,
-		}); err != nil {
+		})
+		if cfg.JSONOutput && rep != nil {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(rep)
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
@@ -63,23 +69,29 @@ func run(args []string) int {
 	reg := all.DefaultRegistry()
 	guard.ApplyMemoryLimit(os.Getenv)
 
-	// 1. Unified metadata-only mode (-m / --meta / --json)
-	if cfg.MetaOnly {
-		return runMetaMode(cfg, reg)
-	}
-
-	// Determine input source (file or stdin)
 	stdinIsTTY := term.IsTerminal(os.Stdin)
 	stdoutIsTTY := term.IsTerminal(os.Stdout)
 
-	if len(cfg.Files) == 0 && stdinIsTTY {
-		fmt.Fprint(os.Stderr, config.UsageText(version))
-		return 2
+	// 1. Unified metadata-only mode (-m / --meta / --json)
+	if cfg.MetaOnly {
+		if len(cfg.Files) == 0 && stdinIsTTY {
+			cfg.Files = []string{"."}
+		}
+		return runMetaMode(cfg, reg)
 	}
 
 	// 2. Non-interactive Cat / Pane mode (piped stdout, --cat, or --lines M-N)
 	if cfg.CatMode || cfg.Pane.Enabled || !stdoutIsTTY {
+		if len(cfg.Files) == 0 && stdinIsTTY {
+			fmt.Fprint(os.Stderr, config.UsageText(version))
+			return 2
+		}
 		return runNonInteractive(cfg, reg)
+	}
+
+	// Bare `fl` in an interactive terminal opens the read-only directory browser on "."
+	if len(cfg.Files) == 0 && stdinIsTTY {
+		cfg.Files = []string{"."}
 	}
 
 	// 3. Interactive TTY mode
@@ -123,7 +135,7 @@ func run(args []string) int {
 func runMetaMode(cfg config.Config, reg *lang.Registry) int {
 	var infos []*meta.Info
 	if len(cfg.Files) == 0 {
-		data, err := io.ReadAll(os.Stdin)
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
@@ -166,78 +178,84 @@ func runMetaMode(cfg config.Config, reg *lang.Registry) int {
 
 func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 	if len(cfg.Files) == 0 {
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
-		buf := buffer.FromBytes("stdin", raw)
-		return emitBuffer(buf, cfg, reg)
+		buf, language := prepareTextOrHex("stdin", buffer.FromBytes("stdin", raw), reg)
+		return emitBuffer(buf, language, cfg)
 	}
 
-	for _, path := range cfg.Files {
-		head, err := readHead(path, 8192)
+	multi := len(cfg.Files) > 1
+	for idx, path := range cfg.Files {
+		if multi {
+			if idx > 0 {
+				fmt.Fprintln(os.Stdout)
+			}
+			fmt.Fprintf(os.Stdout, "==> %s <==\n", path)
+		}
+
+		if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+			entries, trunc, err := fsnav.ListDir(path, false)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+				return 1
+			}
+			if err := fsnav.RenderCat(os.Stdout, path, entries, trunc, cfg.NoColor); err != nil {
+				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+				return 1
+			}
+			continue
+		}
+
+		head, fi, err := buffer.ReadHead(path, 8192)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
-		if epub.Sniff(path, head) {
-			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
-				if book, err := epub.Parse(path, raw); err == nil {
-					_, _ = os.Stdout.Write(epub.RenderMarkdown(book))
-					continue
-				}
-			}
-		}
-		if archive.IsZip(head) {
-			listing, err := archive.Open(path)
+
+		if listing, isArch, err := openArchiveDisk(path, head); isArch {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 				return 1
+			}
+			if cfg.Pane.Enabled {
+				var ab bytes.Buffer
+				_ = archive.RenderCat(&ab, listing, cfg.NoColor)
+				_ = listing.Close()
+				lineCfg := cfg
+				lineCfg.LineNumbers = false
+				if code := emitBuffer(buffer.FromBytes(path, ab.Bytes()), lang.Plain{}, lineCfg); code != 0 {
+					return code
+				}
+				continue
 			}
 			_ = archive.RenderCat(os.Stdout, listing, cfg.NoColor)
 			_ = listing.Close()
 			continue
 		}
-		if archive.IsISOFile(path) {
-			listing, err := archive.OpenISO(path)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
-				return 1
+
+		_, isAudio := audio.SniffFormat(path, head)
+		_, isImage := imageview.SniffFormat(head)
+		if isAudio || isImage {
+			if info, err := meta.Extract(path, nil, reg); err == nil {
+				_ = meta.FormatTable(os.Stdout, info, cfg.NoColor)
+				continue
 			}
-			_ = archive.RenderCat(os.Stdout, listing, cfg.NoColor)
-			_ = listing.Close()
+		}
+
+		if doc, err := loadDocumentDisk(path, head, fi, cfg.Debug, reg); err == nil && doc != nil {
+			docCfg := cfg
+			if doc.epubBook != nil && !cfg.Pane.Enabled {
+				docCfg.LineNumbers = false
+			}
+			code := emitBuffer(doc.viewBuf, doc.language, docCfg)
+			_ = doc.origBuf.Close()
+			if code != 0 {
+				return code
+			}
 			continue
-		}
-		if pdfview.Sniff(head) {
-			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
-				if doc, err := pdfview.Parse(path, raw); err == nil {
-					_, _ = os.Stdout.Write(pdfview.RenderText(doc))
-					continue
-				}
-			}
-		}
-		if torrent.Sniff(path, head) {
-			if raw, err := readFileBounded(path, buffer.MaxNonRegularBytes); err == nil {
-				if ti, err := torrent.Parse(raw); err == nil {
-					_, _ = os.Stdout.Write(torrent.RenderSummary(ti))
-					continue
-				}
-			}
-		}
-		if _, ok := audio.SniffFormat(path, head); ok {
-			info, err := meta.Extract(path, nil, reg)
-			if err == nil {
-				_ = meta.FormatTable(os.Stdout, info, cfg.NoColor)
-				continue
-			}
-		}
-		if _, ok := imageview.SniffFormat(head); ok {
-			info, err := meta.Extract(path, nil, reg)
-			if err == nil {
-				_ = meta.FormatTable(os.Stdout, info, cfg.NoColor)
-				continue
-			}
 		}
 
 		buf, err := buffer.OpenFile(path)
@@ -245,7 +263,8 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
-		code := emitBuffer(buf, cfg, reg)
+		viewBuf, language := prepareTextOrHex(buf.Name(), buf, reg)
+		code := emitBuffer(viewBuf, language, cfg)
 		_ = buf.Close()
 		if code != 0 {
 			return code
@@ -254,20 +273,8 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 	return 0
 }
 
-func emitBuffer(buf *buffer.Buffer, cfg config.Config, reg *lang.Registry) int {
-	buf, language := prepareTextOrHex(buf.Name(), buf, reg)
-
-	if tr, ok := language.(lang.Transformer); ok && buf.Size() <= guard.MaxTransformBytes {
-		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
-			if masked, err := tr.Transform(buf.Bytes()); err == nil {
-				buf = buffer.FromBytes(buf.Name(), masked)
-			}
-		} else if cfg.CSVTable && tr.ToggleKey() == 't' {
-			if tbl, err := tr.Transform(buf.Bytes()); err == nil {
-				buf = buffer.FromBytes(buf.Name(), tbl)
-			}
-		}
-	}
+func emitBuffer(buf *buffer.Buffer, language lang.Language, cfg config.Config) int {
+	buf, _ = pager.ApplyAutoTransform(buf, language, cfg)
 
 	var err error
 	if cfg.Pane.Enabled {
@@ -286,51 +293,4 @@ func debugLog(cfg config.Config, format string, args ...any) {
 	if cfg.Debug {
 		fmt.Fprintf(os.Stderr, "[filelens debug] "+format+"\n", args...)
 	}
-}
-
-func openArchive(path string, isZip bool) (*archive.Listing, error) {
-	if isZip {
-		return archive.Open(path)
-	}
-	return archive.OpenISO(path)
-}
-
-func readFileBounded(path string, maxBytes int64) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := buffer.ValidatePathMode(path, fi); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxBytes))
-}
-
-func readHead(path string, n int) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := buffer.ValidatePathMode(path, fi); err != nil {
-		return nil, err
-	}
-	if path == "/dev/null" && fi.Mode()&os.ModeCharDevice != 0 {
-		return nil, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	buf := make([]byte, n)
-	readN, err := f.Read(buf)
-	if err != nil && err != io.EOF {
-		return nil, err
-	}
-	return buf[:readN], nil
 }

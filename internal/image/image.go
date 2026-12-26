@@ -128,8 +128,20 @@ const KittyClearSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
 // WriteFrame renders img into dst using Kitty Graphics Protocol when supported
 // (at zoom == 1.0 with color enabled) or TrueColor half-block lines otherwise.
 func WriteFrame(dst *bytes.Buffer, img image.Image, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
+	WriteFrameCached(dst, img, "", proto, w, h, bodyH, scaleMode, zoom, noColor)
+}
+
+// WriteFrameCached renders img like WriteFrame, reusing precomputed kittyB64 when non-empty
+// to avoid re-running PNG compression and Base64 encoding on terminal resize or scale toggles.
+func WriteFrameCached(dst *bytes.Buffer, img image.Image, kittyB64 string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
 	if proto == ProtocolKitty && zoom == 1.0 && !noColor {
-		if seq, err := EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
+		var seq string
+		if kittyB64 != "" {
+			seq = EncodeKittyBase64(kittyB64, img.Bounds(), w, bodyH, scaleMode)
+		} else if s, err := EncodeKittyMode(img, w, bodyH, scaleMode); err == nil {
+			seq = s
+		}
+		if seq != "" {
 			dst.WriteString(seq)
 		}
 		fmt.Fprintf(dst, "\x1b[%d;1H", h)
@@ -146,23 +158,37 @@ func WriteFrame(dst *bytes.Buffer, img image.Image, proto Protocol, w, h, bodyH 
 	}
 }
 
+// KittyBase64 returns Base64-encoded PNG bytes for img, reusing rawPNG directly when
+// rawPNG already starts with the PNG magic signature.
+func KittyBase64(img image.Image, rawPNG []byte) (string, error) {
+	if f, ok := SniffFormat(rawPNG); ok && f == "PNG" {
+		return base64.StdEncoding.EncodeToString(rawPNG), nil
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(pngBuf.Bytes()), nil
+}
+
 // EncodeKittyMode encodes img with exact aspect-ratio preservation:
 //   - ModeFit: constrains only r= (portrait) or only c= (landscape) so Kitty/Ghostty never stretches.
 //   - ModeWide: constrains only c= to fill terminal width proportionally.
 //   - ModeOrig: omits both c= and r= for native 1:1 pixel rendering.
 func EncodeKittyMode(img image.Image, cols, rows int, mode ScaleMode) (string, error) {
-	var pngBuf bytes.Buffer
-	if err := png.Encode(&pngBuf, img); err != nil {
+	encoded, err := KittyBase64(img, nil)
+	if err != nil {
 		return "", err
 	}
-	encoded := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+	return EncodeKittyBase64(encoded, img.Bounds(), cols, rows, mode), nil
+}
 
+// EncodeKittyBase64 wraps a precomputed Base64 PNG payload into chunked q=2 Kitty sequences.
+func EncodeKittyBase64(encoded string, b image.Rectangle, cols, rows int, mode ScaleMode) string {
 	sizeParams := ""
-	b := img.Bounds()
 	imgW, imgH := max(b.Dx(), 1), max(b.Dy(), 1)
 	switch mode {
 	case ModeFit:
-		// Terminal cells are ~2x taller than wide (cols vs rows*2 in pixel-equivalent units).
 		if float64(imgW)/float64(imgH) < float64(cols)/float64(max(rows*2, 1)) {
 			sizeParams = fmt.Sprintf("r=%d,", rows)
 		} else {
@@ -175,6 +201,7 @@ func EncodeKittyMode(img image.Image, cols, rows int, mode ScaleMode) (string, e
 	}
 
 	var out bytes.Buffer
+	out.Grow(len(encoded) + (len(encoded)/4096+2)*48)
 	const chunkSize = 4096
 	for i := 0; i < len(encoded); i += chunkSize {
 		end := min(i+chunkSize, len(encoded))
@@ -188,7 +215,7 @@ func EncodeKittyMode(img image.Image, cols, rows int, mode ScaleMode) (string, e
 			fmt.Fprintf(&out, "\x1b_Gq=2,m=%d;%s\x1b\\", more, encoded[i:end])
 		}
 	}
-	return out.String(), nil
+	return out.String()
 }
 
 // MaxImagePixels caps decoded image pixel count (100 MP ≈ 400 MiB RGBA)
@@ -212,19 +239,29 @@ func DecodeSafe(data []byte) (image.Image, string, error) {
 	return image.Decode(bytes.NewReader(data))
 }
 
-// Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config) (nav.BrowseAction, error) {
-	img, format, err := DecodeSafe(data)
-	if err != nil {
-		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
-	}
+// ViewerSpec configures the shared Kitty/half-block visual viewer loop used by
+// standalone images, EPUB covers, and visual PDF pages.
+type ViewerSpec struct {
+	Path         string
+	HelpTitle    string
+	HelpLines    []string
+	UpIsParent   bool
+	MultiFile    bool
+	InitialErr   nav.BrowseAction
+	PrepareFrame func() error
+	RenderBody   func(dst *bytes.Buffer, proto Protocol, w, h, bodyH int, scale ScaleMode) string
+	OnKey        func(ev term.KeyEvent, scale *ScaleMode) (act nav.BrowseAction, exit bool)
+}
+
+// RunViewer executes the shared Kitty/half-block TUI controller with automatic Kitty placement
+// cleanup, reused frame buffer, help modal, 'z' scale cycling, 'y' OSC 52 path copy, and browse keys.
+func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
-	showMeta := false
+	scr := term.NewScreen(tty.Out())
 	showHelp := false
 	statusMsg := ""
 	scaleMode := ModeFit
-	zoom := 1.0
 
 	if proto == ProtocolKitty && !cfg.NoColor {
 		defer func() {
@@ -233,9 +270,13 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 	}
 
 	render := func() error {
+		if spec.PrepareFrame != nil {
+			if err := spec.PrepareFrame(); err != nil {
+				return err
+			}
+		}
 		w, h := tty.Size()
 		bodyH := max(h-1, 1)
-		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
 		dst := scr.Buf()
 		if proto == ProtocolKitty && !cfg.NoColor {
@@ -243,51 +284,29 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		}
 		dst.WriteString(term.ClearScreen)
 
+		var defaultStatus string
 		if showHelp {
 			for i := 0; i < bodyH; i++ {
 				dst.WriteString(term.ClearEOL + "\r\n")
 			}
-		} else if showMeta {
-			for i := 0; i < bodyH && i < len(metaLines); i++ {
-				cut, _ := term.SliceCols(metaLines[i], 0, w)
-				dst.WriteString(cut)
-				dst.WriteString(term.ClearEOL)
-				dst.WriteString("\r\n")
-			}
-			for i := len(metaLines); i < bodyH; i++ {
-				dst.WriteString(term.ClearEOL + "\r\n")
-			}
+			defaultStatus = " " + filepath.Base(spec.Path)
 		} else {
-			WriteFrame(dst, img, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
+			defaultStatus = spec.RenderBody(dst, proto, w, h, bodyH, scaleMode)
 		}
 
-		b := img.Bounds()
-		hints := "?:help  z:size  m:meta  y:copy  +/-:zoom  q:quit"
-		if cfg.Browse {
-			hints = "?:help  ◀/▶:sibling  Home/u:dir  z:size  m:meta  y:copy  q:quit"
-		}
-		status := fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
-			filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
+		status := defaultStatus
 		if statusMsg != "" {
 			status = " " + statusMsg
 		}
 		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
-			term.RenderOverlay(dst, w, h, "Image Viewer Help", []string{
-				"z                Cycle scale mode (fit, wide, orig)",
-				"+ / -            Zoom in / out (half-block mode)",
-				"m / i            Toggle EXIF and image metadata",
-				"y                Copy file path (OSC 52)",
-				"← / →            Prev / next sibling (Browse Mode)",
-				"Home / u         Parent folder (Browse Mode)",
-				"q / Esc          Quit",
-			}, "Press ?, Esc, or q to close", cfg.NoColor)
+			term.RenderOverlay(dst, w, h, spec.HelpTitle, spec.HelpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
 
 	if err := render(); err != nil {
-		return nav.BrowseQuit, err
+		return spec.InitialErr, err
 	}
 	keyCh := tty.Keys()
 	resizeCh := tty.ResizeCh()
@@ -312,7 +331,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				}
 				continue
 			}
-			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, true); ok {
+			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, spec.MultiFile, spec.UpIsParent); ok {
 				return act, nil
 			}
 			if ev.Kind == term.KeyRune {
@@ -320,12 +339,87 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				case '?':
 					showHelp = true
 				case 'y':
-					_ = term.CopyOSC52(tty.Out(), name)
-					statusMsg = "copied path: " + filepath.Base(name)
+					_ = term.CopyOSC52(tty.Out(), spec.Path)
+					statusMsg = "copied path: " + filepath.Base(spec.Path)
+				case 'z':
+					scaleMode = (scaleMode + 1) % 3
+				}
+			}
+			if spec.OnKey != nil {
+				if act, exit := spec.OnKey(ev, &scaleMode); exit {
+					return act, nil
+				}
+			}
+			if err := render(); err != nil {
+				return nav.BrowseQuit, err
+			}
+		}
+	}
+}
+
+// Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
+func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
+	img, format, err := DecodeSafe(data)
+	if err != nil {
+		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
+	}
+	var kittyB64 string
+	if DetectProtocol() == ProtocolKitty && !cfg.NoColor {
+		kittyB64, _ = KittyBase64(img, data)
+	}
+	showMeta := false
+	zoom := 1.0
+	b := img.Bounds()
+
+	helpLines := []string{
+		"z                Cycle scale mode (fit, wide, orig)",
+		"+ / -            Zoom in / out (half-block mode)",
+		"m / i            Toggle EXIF and image metadata",
+		"y                Copy file path (OSC 52)",
+		"← / →            Prev / next sibling (Browse Mode)",
+		"Home / u         Parent folder (Browse Mode)",
+	}
+	if multiFile {
+		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
+	}
+	helpLines = append(helpLines, "q / Esc          Quit")
+
+	return RunViewer(tty, cfg, ViewerSpec{
+		Path:       name,
+		HelpTitle:  "Image Viewer Help",
+		HelpLines:  helpLines,
+		UpIsParent: true,
+		MultiFile:  multiFile,
+		InitialErr: nav.BrowseQuit,
+		RenderBody: func(dst *bytes.Buffer, proto Protocol, w, h, bodyH int, scaleMode ScaleMode) string {
+			if showMeta {
+				for i := 0; i < bodyH && i < len(metaLines); i++ {
+					cut, _ := term.SliceCols(metaLines[i], 0, w)
+					dst.WriteString(cut)
+					dst.WriteString(term.ClearEOL + "\r\n")
+				}
+				for i := len(metaLines); i < bodyH; i++ {
+					dst.WriteString(term.ClearEOL + "\r\n")
+				}
+			} else {
+				WriteFrameCached(dst, img, kittyB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
+			}
+			hints := "?:help  z:size  m:meta  y:copy  +/-:zoom  q:quit"
+			if cfg.Browse {
+				hints = "?:help  ◀/▶:sibling  Home/u:dir  z:size  m:meta  y:copy  q:quit"
+			}
+			if multiFile {
+				hints = "{/}:file  " + hints
+			}
+			return fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
+				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
+		},
+		OnKey: func(ev term.KeyEvent, _ *ScaleMode) (nav.BrowseAction, bool) {
+			if ev.Kind == term.KeyRune {
+				switch ev.Rune {
 				case 'm', 'i':
 					showMeta = !showMeta
 				case 'z':
-					scaleMode = (scaleMode + 1) % 3
 					zoom = 1.0
 				case '+', '=':
 					if zoom < 1.0 {
@@ -335,9 +429,7 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 					zoom = max(zoom-0.15, 0.25)
 				}
 			}
-			if err := render(); err != nil {
-				return nav.BrowseQuit, err
-			}
-		}
-	}
+			return nav.BrowseQuit, false
+		},
+	})
 }

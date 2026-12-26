@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/lang/code"
 )
 
 var instructions = map[string]struct{}{
@@ -66,21 +67,9 @@ func (Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.
 			return dst, 0
 		}
 		if c == '"' || c == '\'' {
-			q := c
-			s := i
-			i++
-			for i < n {
-				if line[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if line[i] == q {
-					i++
-					break
-				}
-				i++
-			}
-			dst = append(dst, lang.Span{Start: s, End: i, Kind: lang.TkString})
+			end := code.ScanQuotedString(line, i)
+			dst = append(dst, lang.Span{Start: i, End: end, Kind: lang.TkString})
+			i = end
 			continue
 		}
 		if c == '-' && i+1 < n && line[i+1] == '-' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {

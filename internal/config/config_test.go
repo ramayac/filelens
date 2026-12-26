@@ -13,10 +13,15 @@ func TestParseDefaultsAndEnv(t *testing.T) {
 		"FILELENS_MOUSE":        "true",
 		"FILELENS_LINE_NUMBERS": "0",
 		"FILELENS_WRAP":         "yes",
+		"FILELENS_MASK_SECRETS": "true",
+		"FILELENS_RAW_ANSI":     "1",
 	}
 	cfg, err := Parse([]string{"main.go"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.MaskSecrets || !cfg.RawANSI {
+		t.Errorf("expected MaskSecrets and RawANSI from env, got %+v", cfg)
 	}
 	if !cfg.NoColor {
 		t.Error("expected NoColor from NO_COLOR")
@@ -58,6 +63,11 @@ func TestParseFlagsOverrideEnv(t *testing.T) {
 	}
 	if !cfg.MetaOnly || !cfg.JSONOutput {
 		t.Error("expected --json to imply MetaOnly")
+	}
+	// --upgrade --json must NOT flip MetaOnly on so upgrade emits VerificationReport JSON.
+	upCfg, err := Parse([]string{"--upgrade", "--json"}, nil)
+	if err != nil || !upCfg.Upgrade || !upCfg.JSONOutput || upCfg.MetaOnly {
+		t.Errorf("expected --upgrade --json without MetaOnly, got %+v err=%v", upCfg, err)
 	}
 }
 
@@ -107,7 +117,8 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 		"--no-color", "--debug", "--version", "--help",
 		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
 		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
-		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_ICONS", "FILELENS_MEM_LIMIT",
+		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MASK_SECRETS",
+		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_MEM_LIMIT",
 	} {
 		if !strings.Contains(u, want) {
 			t.Errorf("UsageText missing %q (help text drifted from config)", want)

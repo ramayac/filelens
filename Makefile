@@ -48,10 +48,10 @@ sec: ## Run gosec static security analysis
 	go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -quiet -exclude-dir=internal/pdf/gopdf -exclude=G304 ./...
 
 bench: ## Run allocation-tracked benchmarks
-	go test -bench=. -benchmem ./internal/buffer ./internal/lang/all
+	go test -bench=. -benchmem ./internal/buffer ./internal/lang/all ./internal/pager ./internal/term
 
 pgo: ## Capture default.pgo CPU profile from benchmarks
-	go test -cpuprofile=cmd/filelens/default.pgo -bench=. ./internal/lang/all
+	go test -cpuprofile=cmd/filelens/default.pgo -bench=. ./internal/lang/all ./internal/pager ./internal/term
 
 man: ## Compress man page for packaging
 	gzip -kf man/filelens.1

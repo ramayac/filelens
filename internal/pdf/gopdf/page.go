@@ -322,8 +322,6 @@ func readCmap(toUnicode Value) *cmap {
 			value := stk.Pop()
 			stk.Pop().Name() // key
 			stk.Push(value)
-		default:
-			println("interp\t", op)
 		}
 	})
 	if !ok {

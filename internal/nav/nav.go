@@ -21,11 +21,13 @@ const (
 	BrowsePrevSibling
 	BrowseNextSibling
 	BrowseParentDir
+	BrowsePrevFile
+	BrowseNextFile
 	BrowseSwitchToText
 )
 
-// MatchBrowseKey maps common quit/browse keys shared by non-pager viewers.
-func MatchBrowseKey(ev term.KeyEvent, browse, upIsParent bool) (BrowseAction, bool) {
+// MatchBrowseKey handles shared quit, sibling, parent-folder, and multi-file navigation shortcuts.
+func MatchBrowseKey(ev term.KeyEvent, browse, multiFile, upIsParent bool) (BrowseAction, bool) {
 	switch ev.Kind {
 	case term.KeyCtrlC, term.KeyEsc:
 		return BrowseQuit, true
@@ -47,11 +49,21 @@ func MatchBrowseKey(ev term.KeyEvent, browse, upIsParent bool) (BrowseAction, bo
 			return BrowseParentDir, true
 		}
 	case term.KeyRune:
-		if ev.Rune == 'q' {
+		switch ev.Rune {
+		case 'q':
 			return BrowseQuit, true
-		}
-		if ev.Rune == 'u' && browse {
-			return BrowseParentDir, true
+		case 'u':
+			if browse {
+				return BrowseParentDir, true
+			}
+		case '{':
+			if multiFile {
+				return BrowsePrevFile, true
+			}
+		case '}':
+			if multiFile {
+				return BrowseNextFile, true
+			}
 		}
 	}
 	return BrowseQuit, false

@@ -51,6 +51,37 @@ func FileIcon(name string, isDir, isSymlink bool, resolvedMode string) string {
 	}
 }
 
+// FileCategory groups file extensions into semantic display categories shared
+// across Nerd/Unicode icons and directory browser colorization.
+type FileCategory uint8
+
+const (
+	CatDefault FileCategory = iota
+	CatArchive
+	CatImage
+	CatBook
+	CatAudio
+	CatConfig
+)
+
+// ClassifyFile classifies a filename by its lowercase extension into a shared FileCategory.
+func ClassifyFile(name string) FileCategory {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".zip", ".iso", ".gz", ".tar", ".tgz", ".jar", ".whl", ".apk":
+		return CatArchive
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic":
+		return CatImage
+	case ".pdf", ".epub":
+		return CatBook
+	case ".mp3", ".flac", ".m3u", ".m3u8":
+		return CatAudio
+	case ".spec", ".ini", ".conf", ".cfg", ".properties", ".toml", ".mk":
+		return CatConfig
+	default:
+		return CatDefault
+	}
+}
+
 func nerdIcon(name string, isDir, isSymlink bool) string {
 	if isDir {
 		return "\ue5ff" // folder
@@ -71,6 +102,16 @@ func nerdIcon(name string, isDir, isSymlink bool) string {
 		return "\uf308"
 	}
 	if strings.HasPrefix(base, ".env") {
+		return "\uf013"
+	}
+	switch ClassifyFile(base) {
+	case CatArchive:
+		return "\uf410"
+	case CatImage:
+		return "\uf03e"
+	case CatAudio:
+		return "\uf001"
+	case CatConfig:
 		return "\uf013"
 	}
 	switch strings.ToLower(filepath.Ext(base)) {
@@ -104,14 +145,6 @@ func nerdIcon(name string, isDir, isSymlink bool) string {
 		return "\ueaeb"
 	case ".epub":
 		return "\uf02d"
-	case ".zip", ".iso", ".gz", ".tar", ".tgz", ".jar", ".whl", ".apk":
-		return "\uf410"
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic":
-		return "\uf03e"
-	case ".mp3", ".flac", ".m3u", ".m3u8":
-		return "\uf001"
-	case ".spec", ".ini", ".conf", ".cfg", ".properties", ".toml", ".mk":
-		return "\uf013"
 	case ".torrent":
 		return "\uf019"
 	default:
@@ -130,16 +163,20 @@ func unicodeIcon(name string, isDir, isSymlink bool) string {
 	if base == "makefile" || base == "dockerfile" || strings.HasPrefix(base, ".env") {
 		return "⚙"
 	}
-	switch strings.ToLower(filepath.Ext(base)) {
-	case ".zip", ".iso", ".gz", ".tar", ".tgz", ".jar", ".whl", ".apk":
+	switch ClassifyFile(base) {
+	case CatArchive:
 		return "📦"
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic":
+	case CatImage:
 		return "🖼"
-	case ".mp3", ".flac", ".m3u", ".m3u8":
+	case CatAudio:
 		return "🎵"
-	case ".pdf", ".epub":
+	case CatBook:
 		return "📕"
-	case ".sh", ".bash", ".zsh", ".yml", ".yaml", ".nix", ".spec", ".ini", ".conf", ".cfg", ".toml", ".mk":
+	case CatConfig:
+		return "⚙"
+	}
+	switch strings.ToLower(filepath.Ext(base)) {
+	case ".sh", ".bash", ".zsh", ".yml", ".yaml", ".nix":
 		return "⚙"
 	default:
 		return "📄"

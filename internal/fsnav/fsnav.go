@@ -1,8 +1,10 @@
 package fsnav
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -260,6 +262,37 @@ type DirResult struct {
 	Path   string
 }
 
+// RenderCat writes a clean, aligned directory listing for pipe and --cat mode.
+func RenderCat(w io.Writer, dir string, entries []Entry, truncated, noColor bool) error {
+	bw := bufio.NewWriterSize(w, 32*1024)
+	fmt.Fprintf(bw, "%-10s %10s  %-16s  %s\n", "MODE", "SIZE", "MODIFIED", "NAME")
+	for i := range entries {
+		entries[i].ensureStat()
+		e := entries[i]
+		name := e.Name
+		sizeStr := archive.HumanSize(uint64(max(e.Size, 0)))
+		if e.IsDir {
+			name += "/"
+			sizeStr = "<DIR>"
+		}
+		if !noColor {
+			if col := entryNameColor(e); col != "" {
+				name = col + name + term.Reset
+			}
+		}
+		fmt.Fprintf(bw, "%-10s %10s  %-16s  %s\n",
+			formatModePOSIX(e.Mode),
+			sizeStr,
+			e.ModTime.Format("2006-01-02 15:04"),
+			name,
+		)
+	}
+	if truncated {
+		fmt.Fprintf(bw, "... truncated after %d entries ...\n", len(entries))
+	}
+	return bw.Flush()
+}
+
 // RunDir runs a strictly read-only interactive directory browser starting in dir.
 // When selectName is not empty, the cursor starts on the entry with that name.
 // metaFn is an optional callback used by the 'i' quick metadata spot popup.
@@ -270,14 +303,10 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	iconMode := term.ResolveIconMode(cfg.Icons, cfg.NoColor)
+	scr := term.NewScreen(tty.Out())
 	showHidden := false
 	sortBy := sortName
-	filter := ""
-	filtering := false
-	selected := 0
-	top := 0
-	statusMsg := ""
-	showHelp := false
+	var ls term.ListState
 	var spotTitle string
 	var spotLines []string
 
@@ -291,8 +320,8 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		}
 		allEntries = entries
 		truncated = trunc
-		selected, top = 0, 0
-		filter = ""
+		ls.Selected, ls.Top = 0, 0
+		ls.Filter = ""
 		pendingSelect = selectName
 		return nil
 	}
@@ -302,7 +331,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 	}
 
 	applyView := func() []Entry {
-		low := strings.ToLower(filter)
+		low := strings.ToLower(ls.Filter)
 		out := make([]Entry, 0, len(allEntries))
 		for i := range allEntries {
 			if sortBy == sortSize || sortBy == sortDate {
@@ -314,11 +343,10 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			}
 		}
 		sortEntries(out, sortBy)
-		// Place the cursor on the requested entry in the sorted view.
 		if pendingSelect != "" {
 			for i, e := range out {
 				if e.Name == pendingSelect {
-					selected = i
+					ls.Selected = i
 					break
 				}
 			}
@@ -332,16 +360,11 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 	render := func() error {
 		w, h := tty.Size()
 		bodyH := max(h-2, 1)
-		if selected >= len(view) {
-			selected = max(len(view)-1, 0)
-		}
-		top = term.ClampScrolloff(selected, top, len(view), bodyH, 4)
+		ls.Clamp(len(view), bodyH)
 
-		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
 		dst := scr.Buf()
 
-		// Header
 		truncTag := ""
 		if truncated {
 			truncTag = " [truncated]"
@@ -352,29 +375,21 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		term.WriteBar(dst, hdr, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString("\r\n")
 
-		// Rows
 		if len(view) == 0 {
 			emptyMsg := "  (empty directory)"
-			if filter != "" {
-				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
+			if ls.Filter != "" {
+				emptyMsg = fmt.Sprintf("  (no matches for %q)", ls.Filter)
 			}
 			term.WriteEmptyBody(dst, emptyMsg, w, bodyH, cfg.NoColor)
 		} else {
 			for row := 0; row < bodyH; row++ {
-				idx := top + row
+				idx := ls.Top + row
 				if idx >= len(view) {
 					dst.WriteString(term.ClearEOL + "\r\n")
 					continue
 				}
 				view[idx].ensureStat()
 				e := view[idx]
-				marker := "  "
-				if idx == selected {
-					marker = "> "
-					if !cfg.NoColor {
-						dst.WriteString(term.ReverseOn)
-					}
-				}
 				name := e.Name
 				sizeStr := archive.HumanSize(uint64(max(e.Size, 0)))
 				if e.IsDir {
@@ -383,61 +398,47 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 				}
 				isSym := e.Mode&os.ModeSymlink != 0
 				icon := term.FileIcon(e.Name, e.IsDir, isSym, iconMode)
-				symSuffix := ""
+				symPlain, symColor := "", ""
 				if isSym {
 					if target, err := os.Readlink(e.Path); err == nil {
-						broken := false
+						symPlain = " -> " + target
 						if _, statErr := os.Stat(e.Path); statErr != nil {
-							broken = true
-						}
-						if cfg.NoColor || idx == selected {
-							symSuffix = " -> " + target
-						} else if broken {
-							symSuffix = " \x1b[3;38;5;203m-> " + target + " (broken)\x1b[0m"
+							symColor = " \x1b[3;38;5;203m-> " + target + " (broken)\x1b[0m"
 						} else {
-							symSuffix = " \x1b[3;38;5;244m-> " + target + "\x1b[0m"
+							symColor = " \x1b[3;38;5;244m-> " + target + "\x1b[0m"
 						}
 					}
 				}
 				permStr := formatModePOSIX(e.Mode)
-				var line string
-				if cfg.NoColor || idx == selected {
-					line = fmt.Sprintf("%s%-10s  %8s  %-16s  %s%s%s",
-						marker, permStr, sizeStr, e.ModTime.Format("2006-01-02 15:04"), icon, name, symSuffix)
-				} else {
+				modStr := e.ModTime.Format("2006-01-02 15:04")
+				plainBody := fmt.Sprintf("%-10s  %8s  %-16s  %s%s%s",
+					permStr, sizeStr, modStr, icon, name, symPlain)
+				colorBody := plainBody
+				if !cfg.NoColor && idx != ls.Selected {
 					permCol := term.ColorPerm(permStr, false)
-					dim := "\x1b[38;5;244m"
-					nameDisp := term.HighlightSubstring(name, filter, false)
+					nameDisp := term.HighlightSubstring(name, ls.Filter, false)
+					cIcon := icon
 					if nc := entryNameColor(e); nc != "" {
-						icon = nc + icon + term.Reset
+						cIcon = nc + icon + term.Reset
 						nameDisp = nc + nameDisp + term.Reset
 					}
-					line = fmt.Sprintf("%s%s  %s%8s  %-16s%s  %s%s%s",
-						marker, permCol, dim, sizeStr, e.ModTime.Format("2006-01-02 15:04"), term.Reset, icon, nameDisp, symSuffix)
+					colorBody = fmt.Sprintf("%s  \x1b[38;5;244m%8s  %-16s%s  %s%s%s",
+						permCol, sizeStr, modStr, term.Reset, cIcon, nameDisp, symColor)
 				}
-				cut, u := term.SliceCols(line, 0, w)
-				dst.WriteString(cut)
-				if idx == selected && u < w {
-					dst.WriteString(strings.Repeat(" ", w-u))
-				}
-				if idx == selected && !cfg.NoColor {
-					dst.WriteString(term.Reset)
-				}
-				dst.WriteString(term.ClearEOL + "\r\n")
+				ls.WriteRow(dst, w, idx, plainBody, colorBody, cfg.NoColor)
 			}
 		}
 
-		// Footer
 		footer := " ?:help  Enter/→:open  Home/u/←:parent  i:info  y:copy  /:filter  s:sort  .:hidden  q:quit"
-		if filtering {
-			footer = "/" + filter + "_"
-		} else if statusMsg != "" {
-			footer = " " + statusMsg
+		if ls.Filtering {
+			footer = "/" + ls.Filter + "_"
+		} else if ls.StatusMsg != "" {
+			footer = " " + ls.StatusMsg
 		}
 		term.WriteBar(dst, footer, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString(term.ClearEOL)
 
-		if showHelp {
+		if ls.ShowHelp {
 			term.RenderOverlay(dst, w, h, "Directory Browser Help", []string{
 				"j / k, ↑ / ↓     Move cursor down / up",
 				"Enter / →        Open file or enter folder",
@@ -477,13 +478,13 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			}
 			ev = k
 		}
-		statusMsg = ""
+		ls.StatusMsg = ""
 
-		if showHelp || len(spotLines) > 0 {
+		if ls.ShowHelp || len(spotLines) > 0 {
 			if ev.Kind == term.KeyCtrlC {
 				return DirResult{Action: DirQuit}, nil
 			}
-			showHelp = false
+			ls.ShowHelp = false
 			spotLines = nil
 			spotTitle = ""
 			if err := render(); err != nil {
@@ -492,18 +493,9 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			continue
 		}
 
-		if filtering {
-			switch ev.Kind {
-			case term.KeyEsc, term.KeyCtrlC, term.KeyEnter:
-				filtering = false
-			case term.KeyBackspace:
-				filter = term.TrimLastRune(filter)
+		if ls.Filtering {
+			if ls.HandleFilterKey(ev) {
 				view = applyView()
-				selected, top = 0, 0
-			case term.KeyRune:
-				filter += string(ev.Rune)
-				view = applyView()
-				selected, top = 0, 0
 			}
 			if err := render(); err != nil {
 				return DirResult{}, err
@@ -513,8 +505,8 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 
 		refreshDir := func(preserveFilter bool) {
 			var curName string
-			if selected >= 0 && selected < len(view) {
-				curName = view[selected].Name
+			if ls.Selected >= 0 && ls.Selected < len(view) {
+				curName = view[ls.Selected].Name
 			}
 			entries, trunc, err := ListDir(curDir, showHidden)
 			if err != nil {
@@ -523,25 +515,25 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 						curDir = anc
 						if lerr := loadDir(""); lerr == nil {
 							view = applyView()
-							statusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
+							ls.StatusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
 							return
 						}
 					}
 				}
-				statusMsg = "refresh failed: " + err.Error()
+				ls.StatusMsg = "refresh failed: " + err.Error()
 				return
 			}
 			allEntries = entries
 			truncated = trunc
 			if !preserveFilter {
-				filter = ""
+				ls.Filter = ""
 			}
 			pendingSelect = curName
 			view = applyView()
-			if selected >= len(view) {
-				selected = max(len(view)-1, 0)
+			if ls.Selected >= len(view) {
+				ls.Selected = max(len(view)-1, 0)
 			}
-			statusMsg = "refreshed"
+			ls.StatusMsg = "refreshed"
 		}
 
 		goParent := func() {
@@ -555,24 +547,24 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 						sel = ""
 					}
 					if err := loadDir(sel); err != nil {
-						statusMsg = err.Error()
+						ls.StatusMsg = err.Error()
 					} else {
 						view = applyView()
 						if walked {
-							statusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
+							ls.StatusMsg = "folder deleted — moved to " + term.ShortPath(curDir, 40)
 						}
 					}
 				} else {
-					statusMsg = err.Error()
+					ls.StatusMsg = err.Error()
 				}
 			}
 		}
 
 		openSelected := func() (DirResult, bool) {
-			if selected < 0 || selected >= len(view) {
+			if ls.Selected < 0 || ls.Selected >= len(view) {
 				return DirResult{}, false
 			}
-			e := view[selected]
+			e := view[ls.Selected]
 			if e.IsDir {
 				prevDir := curDir
 				curDir = e.Path
@@ -580,11 +572,11 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 					curDir = prevDir
 					if errors.Is(err, os.ErrNotExist) {
 						refreshDir(true)
-						if statusMsg == "refreshed" {
-							statusMsg = "folder deleted — refreshed"
+						if ls.StatusMsg == "refreshed" {
+							ls.StatusMsg = "folder deleted — refreshed"
 						}
 					} else {
-						statusMsg = err.Error()
+						ls.StatusMsg = err.Error()
 					}
 				} else {
 					view = applyView()
@@ -594,34 +586,27 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			if _, err := os.Stat(e.Path); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					refreshDir(true)
-					if statusMsg == "refreshed" {
-						statusMsg = "file deleted — refreshed"
+					if ls.StatusMsg == "refreshed" {
+						ls.StatusMsg = "file deleted — refreshed"
 					}
 				} else {
-					statusMsg = err.Error()
+					ls.StatusMsg = err.Error()
 				}
 				return DirResult{}, false
 			}
 			return DirResult{Action: DirOpenFile, Path: e.Path}, true
 		}
 
+		if ls.HandleNavKey(ev, len(view)) {
+			if err := render(); err != nil {
+				return DirResult{}, err
+			}
+			continue
+		}
+
 		switch ev.Kind {
 		case term.KeyCtrlC, term.KeyEsc:
 			return DirResult{Action: DirQuit}, nil
-		case term.KeyUp, term.KeyMouseWheelUp:
-			if selected > 0 {
-				selected--
-			}
-		case term.KeyDown, term.KeyMouseWheelDown:
-			if selected < len(view)-1 {
-				selected++
-			}
-		case term.KeyPgUp:
-			selected = max(selected-10, 0)
-		case term.KeyPgDn:
-			selected = min(selected+10, max(len(view)-1, 0))
-		case term.KeyEnd:
-			selected = max(len(view)-1, 0)
 		case term.KeyLeft, term.KeyBackspace, term.KeyHome:
 			goParent()
 		case term.KeyRight, term.KeyEnter:
@@ -632,17 +617,15 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			switch ev.Rune {
 			case 'q':
 				return DirResult{Action: DirQuit}, nil
-			case '?':
-				showHelp = true
 			case 'y':
-				if selected >= 0 && selected < len(view) {
-					e := view[selected]
+				if ls.Selected >= 0 && ls.Selected < len(view) {
+					e := view[ls.Selected]
 					_ = term.CopyOSC52(tty.Out(), e.Path)
-					statusMsg = "copied path: " + e.Name
+					ls.StatusMsg = "copied path: " + e.Name
 				}
 			case 'i':
-				if selected >= 0 && selected < len(view) {
-					e := view[selected]
+				if ls.Selected >= 0 && ls.Selected < len(view) {
+					e := view[ls.Selected]
 					if e.IsDir {
 						spotTitle = e.Name + "/"
 						spotLines = []string{
@@ -656,26 +639,12 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 							spotTitle = e.Name
 							spotLines = lines
 						} else {
-							statusMsg = "metadata unavailable for " + e.Name
+							ls.StatusMsg = "metadata unavailable for " + e.Name
 						}
 					}
 				}
-			case 'j':
-				if selected < len(view)-1 {
-					selected++
-				}
-			case 'k':
-				if selected > 0 {
-					selected--
-				}
-			case 'g':
-				selected = 0
-			case 'G':
-				selected = max(len(view)-1, 0)
 			case 'u':
 				goParent()
-			case '/':
-				filtering = true
 			case 's':
 				sortBy = (sortBy + 1) % 3
 				view = applyView()
@@ -755,12 +724,12 @@ func entryNameColor(e Entry) string {
 	if e.Mode&os.ModeSymlink != 0 {
 		return "\x1b[3;38;5;81m"
 	}
-	switch strings.ToLower(filepath.Ext(e.Name)) {
-	case ".zip", ".iso", ".gz", ".tar", ".tgz", ".jar", ".whl", ".apk":
+	switch term.ClassifyFile(e.Name) {
+	case term.CatArchive:
 		return "\x1b[38;5;221m"
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".epub":
+	case term.CatImage, term.CatBook:
 		return "\x1b[38;5;177m"
-	case ".mp3", ".flac", ".m3u", ".m3u8":
+	case term.CatAudio:
 		return "\x1b[38;5;114m"
 	}
 	return ""

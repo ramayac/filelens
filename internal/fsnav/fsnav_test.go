@@ -1,8 +1,10 @@
 package fsnav
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ramayac/filelens/internal/term"
@@ -100,5 +102,24 @@ func TestFormatModePOSIXFixedWidth(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("formatModePOSIX(%v) = %q, want %q", tc.mode, got, tc.want)
 		}
+	}
+
+	// Verify RenderCat outputs aligned directory table and .heic shares media colorization.
+	dir := t.TempDir()
+	_ = os.Mkdir(filepath.Join(dir, "docs"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "photo.heic"), []byte("heic"), 0o600)
+	entries, trunc, err := ListDir(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catOut bytes.Buffer
+	if err := RenderCat(&catOut, dir, entries, trunc, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(catOut.String(), "docs/") || !strings.Contains(catOut.String(), "photo.heic") {
+		t.Errorf("unexpected RenderCat output:\n%s", catOut.String())
+	}
+	if entryNameColor(Entry{Name: "photo.heic"}) == "" {
+		t.Error("expected .heic to receive image color via term.ClassifyFile")
 	}
 }

@@ -147,7 +147,7 @@ func (Language) Transform(src []byte) ([]byte, error) {
 				cell = row[j]
 			}
 			out.WriteByte(' ')
-			clipped, used := clipCell(cell, colW)
+			clipped, used := term.TruncateCols(cell, colW)
 			out.WriteString(clipped)
 			if used < colW {
 				out.WriteString(strings.Repeat(" ", colW-used))
@@ -173,15 +173,4 @@ func writeBorder(out *bytes.Buffer, widths []int, left, mid, right string) {
 	}
 	out.WriteString(right)
 	out.WriteByte('\n')
-}
-
-func clipCell(cell string, maxW int) (string, int) {
-	if term.DisplayWidth(cell) <= maxW {
-		return cell, term.DisplayWidth(cell)
-	}
-	if maxW <= 1 {
-		return "…", 1
-	}
-	cut, used := term.SliceCols(cell, 0, maxW-1)
-	return cut + "…", used + 1
 }

@@ -95,6 +95,12 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if v := parseBoolEnv(getenv("FILELENS_CSV_TABLE")); v != nil {
 		cfg.CSVTable = *v
 	}
+	if v := parseBoolEnv(getenv("FILELENS_MASK_SECRETS")); v != nil {
+		cfg.MaskSecrets = *v
+	}
+	if v := parseBoolEnv(getenv("FILELENS_RAW_ANSI")); v != nil {
+		cfg.RawANSI = *v
+	}
 
 	// 2. CLI flags
 	fs := flag.NewFlagSet("filelens", flag.ContinueOnError)
@@ -172,7 +178,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		cfg.Pane = lr
 	}
 
-	if cfg.JSONOutput && !cfg.MetaOnly {
+	if cfg.JSONOutput && !cfg.MetaOnly && !cfg.Upgrade {
 		cfg.MetaOnly = true
 	}
 
@@ -262,6 +268,7 @@ Flags:
 Environment (12-factor):
   NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
   FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
-  FILELENS_CSV_TABLE, FILELENS_ICONS, FILELENS_MEM_LIMIT (MiB, default 512)
+  FILELENS_CSV_TABLE, FILELENS_MASK_SECRETS, FILELENS_RAW_ANSI,
+  FILELENS_ICONS, FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

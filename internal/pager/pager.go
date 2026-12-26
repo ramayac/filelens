@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/guard"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/term"
 )
@@ -76,7 +78,9 @@ type Pager struct {
 	multiFile       bool
 	allowVisual     bool
 	siblingBadge    string
+	fileBadge       string
 	kindBuf         []lang.TokenKind
+	scr             term.Screen
 }
 
 // Options configures an interactive Pager session.
@@ -87,36 +91,51 @@ type Options struct {
 	MultiFile     bool
 	AllowVisual   bool
 	SiblingBadge  string
+	FileBadge     string
 	InitialStatus string
+}
+
+// ShouldAutoTransform reports whether tr should be applied automatically on file open
+// under cfg (--mask-secrets -> 'S', --csv-table -> 't').
+func ShouldAutoTransform(cfg config.Config, tr lang.Transformer) bool {
+	return (cfg.MaskSecrets && tr.ToggleKey() == 'S') || (cfg.CSVTable && tr.ToggleKey() == 't')
+}
+
+// ApplyAutoTransform applies any configured automatic transformer when buf is within
+// guard.MaxTransformBytes (16 MiB), returning the transformed buffer and true if applied.
+func ApplyAutoTransform(buf *buffer.Buffer, language lang.Language, cfg config.Config) (*buffer.Buffer, bool) {
+	tr, ok := language.(lang.Transformer)
+	if !ok || !ShouldAutoTransform(cfg, tr) || buf.Size() > guard.MaxTransformBytes {
+		return buf, false
+	}
+	out, err := tr.Transform(buf.Bytes())
+	if err != nil {
+		return buf, false
+	}
+	return buffer.FromBytes(buf.Name(), out), true
 }
 
 // New creates a Pager for buf and language.
 func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Options) *Pager {
-	p := &Pager{
+	viewBuf, transformed := ApplyAutoTransform(buf, language, cfg)
+	return &Pager{
 		origBuf:      buf,
-		buf:          buf,
+		buf:          viewBuf,
 		lang:         language,
 		cfg:          cfg,
 		theme:        lang.GetTheme(cfg.Theme),
 		cache:        lang.NewCache(language),
 		topLine:      opts.StartLine,
 		focusedLink:  -1,
+		transformed:  transformed,
 		canBack:      opts.CanBack,
 		canForward:   opts.CanForward,
 		multiFile:    opts.MultiFile,
 		allowVisual:  opts.AllowVisual,
 		siblingBadge: opts.SiblingBadge,
+		fileBadge:    opts.FileBadge,
 		statusMsg:    opts.InitialStatus,
 	}
-	// Auto-apply secret masking on .env files (--mask-secrets) and aligned tables on CSV/TSV (default on).
-	if tr, ok := language.(lang.Transformer); ok {
-		if cfg.MaskSecrets && tr.ToggleKey() == 'S' {
-			p.toggleTransform()
-		} else if cfg.CSVTable && tr.ToggleKey() == 't' {
-			p.toggleTransform()
-		}
-	}
-	return p
 }
 
 // RenderFrame renders a single viewport frame of width w and height h into out.
@@ -132,16 +151,14 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 	total := p.viewLineCount()
 	p.clampTop(bodyH)
 
-	scr := term.NewScreen(out)
-	scr.BeginFrame()
-	dst := scr.Buf()
+	p.scr.SetOutput(out)
+	p.scr.BeginFrame()
+	dst := p.scr.Buf()
 
+	digits := 0
 	gutterW := 0
 	if p.cfg.LineNumbers {
-		digits := numDigits(max(p.buf.LineCount(), 1))
-		if digits < 3 {
-			digits = 3
-		}
+		digits = max(numDigits(max(p.buf.LineCount(), 1)), 3)
 		gutterW = digits + 3 // "123 │ "
 	}
 	textW := w - gutterW
@@ -212,30 +229,15 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 					break
 				}
 				if p.cfg.LineNumbers {
-					if !p.cfg.NoColor {
-						dst.WriteString(p.theme.LineNum)
-					}
-					if ci == 0 {
-						fmt.Fprintf(dst, "%*d │ ", gutterW-3, realLine+1)
-					} else {
-						fmt.Fprintf(dst, "%*s │ ", gutterW-3, "")
-					}
-					if !p.cfg.NoColor {
-						dst.WriteString(term.Reset)
-					}
+					writeGutter(dst, realLine+1, digits, ci > 0, p.theme, p.cfg.NoColor)
 				}
 				if p.cfg.RawANSI {
 					dst.WriteString(ch.Text)
 				} else {
 					p.kindBuf = writeHighlightedSlice(dst, safe, ch.StartByte, ch.EndByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
 				}
-				if ci == 0 && p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
-					fl := p.visibleLinks[p.focusedLink]
-					if fl.Line == realLine && !p.cfg.NoColor {
-						dst.WriteString(" \x1b[7m→ ")
-						dst.WriteString(fl.Target)
-						dst.WriteString("\x1b[0m")
-					}
+				if ci == 0 {
+					p.writeFocusedLinkBadge(dst, realLine)
 				}
 				dst.WriteString(term.ClearEOL)
 				dst.WriteString("\r\n")
@@ -250,32 +252,18 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 		}
 
 		if p.cfg.LineNumbers {
-			if !p.cfg.NoColor {
-				dst.WriteString(p.theme.LineNum)
-			}
-			fmt.Fprintf(dst, "%*d │ ", gutterW-3, realLine+1)
-			if !p.cfg.NoColor {
-				dst.WriteString(term.Reset)
-			}
+			writeGutter(dst, realLine+1, digits, false, p.theme, p.cfg.NoColor)
 		}
 
 		// Grapheme- and ANSI-aware horizontal slice preserving full multiline lexer spans.
-		vis, _, sByte, eByte := term.SliceColsRange(string(safe), p.horizCol, textW)
+		vis, _, sByte, eByte := term.SliceBytesColsRange(safe, p.horizCol, textW)
 		if p.cfg.RawANSI {
-			dst.WriteString(vis)
+			dst.Write(vis)
 		} else {
 			p.kindBuf = writeHighlightedSlice(dst, safe, sByte, eByte, spans, matches, p.theme, p.cfg.NoColor, p.kindBuf)
 		}
 
-		// Show focused link indicator if a link on this line is focused.
-		if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
-			fl := p.visibleLinks[p.focusedLink]
-			if fl.Line == realLine && !p.cfg.NoColor {
-				dst.WriteString(" \x1b[7m→ ")
-				dst.WriteString(fl.Target)
-				dst.WriteString("\x1b[0m")
-			}
-		}
+		p.writeFocusedLinkBadge(dst, realLine)
 
 		dst.WriteString(term.ClearEOL)
 		dst.WriteString("\r\n")
@@ -291,7 +279,18 @@ func (p *Pager) RenderFrame(out io.Writer, w, h int) error {
 	if p.showHelp {
 		term.RenderOverlay(dst, w, h, "Pager Help", pagerHelpLines(p), "Press ?, Esc, or q to close", p.cfg.NoColor)
 	}
-	return scr.EndFrame()
+	return p.scr.EndFrame()
+}
+
+func (p *Pager) writeFocusedLinkBadge(dst *bytes.Buffer, realLine int) {
+	if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) && !p.cfg.NoColor {
+		fl := p.visibleLinks[p.focusedLink]
+		if fl.Line == realLine {
+			dst.WriteString(" \x1b[7m→ ")
+			dst.WriteString(fl.Target)
+			dst.WriteString("\x1b[0m")
+		}
+	}
 }
 
 func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
@@ -306,8 +305,14 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		status = "filter: " + p.promptBuf + "_"
 	default:
 		name := filepath.Base(p.buf.Name())
+		if p.fileBadge != "" {
+			name = p.fileBadge + " " + name
+		}
 		if p.siblingBadge != "" {
 			name = p.siblingBadge + " " + name
+		}
+		if p.horizCol > 0 && !p.cfg.Wrap {
+			name += fmt.Sprintf(" [col+%d]", p.horizCol)
 		}
 		if p.buf.Gzipped() {
 			name += " [gz]"
@@ -343,12 +348,18 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		right := fmt.Sprintf(" %s | %d/%d (%s) ", p.lang.Name(), min(p.topLine+1, max(total, 1)), total, posLabel)
 		if p.statusMsg != "" {
 			status = " " + p.statusMsg
+		} else if streamErr := p.origBuf.Err(); streamErr != nil {
+			status = " stream error: " + streamErr.Error()
 		} else if p.focusedLink >= 0 && p.focusedLink < len(p.visibleLinks) {
 			fl := p.visibleLinks[p.focusedLink]
+			lbl := ""
+			if fl.Label != "" && fl.Label != fl.Target {
+				lbl = " (" + fl.Label + ")"
+			}
 			if fl.External {
-				status = fmt.Sprintf(" url [%d/%d]: %s — Enter/y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
+				status = fmt.Sprintf(" url [%d/%d]: %s%s — Enter/y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target, lbl)
 			} else {
-				status = fmt.Sprintf(" link [%d/%d]: %s — Enter:open y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target)
+				status = fmt.Sprintf(" link [%d/%d]: %s%s — Enter:open y:copy Esc:cancel", p.focusedLink+1, len(p.visibleLinks), fl.Target, lbl)
 			}
 		} else {
 			hints := " ?:help"
@@ -357,6 +368,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			}
 			if len(p.visibleLinks) > 0 {
 				hints += " Tab:links"
+			}
+			if p.multiFile {
+				hints += " {/}:file"
 			}
 			if p.cfg.Browse {
 				hints += " ◀/▶:sibling Home/u:dir"
@@ -503,7 +517,18 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 	case term.KeyCtrlC:
 		return Result{Action: ActionQuit, TopLine: p.topLine}, true
 	case term.KeyEsc:
-		p.focusedLink = -1
+		if p.focusedLink >= 0 {
+			p.focusedLink = -1
+		} else if p.filterQuery != "" {
+			p.filterQuery = ""
+			p.rebuildFilter()
+			p.rebuildMatches()
+			p.statusMsg = "filter cleared"
+		} else if p.searchQuery != "" {
+			p.searchQuery = ""
+			p.matchLines = p.matchLines[:0]
+			p.statusMsg = "search cleared"
+		}
 	case term.KeyCtrlO, term.KeyBackspace:
 		if p.canBack {
 			return Result{Action: ActionBack, TopLine: p.topLine}, true
@@ -617,6 +642,17 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 		case 'w':
 			p.focusedLink = -1
 			p.cfg.Wrap = !p.cfg.Wrap
+			if p.cfg.Wrap {
+				p.horizCol = 0
+			}
+		case 'H':
+			p.focusedLink = -1
+			p.horizCol = max(p.horizCol-8, 0)
+		case 'L':
+			if !p.cfg.Wrap {
+				p.focusedLink = -1
+				p.horizCol += 8
+			}
 		case 'r':
 			p.focusedLink = -1
 			p.reloadFromDisk(bodyH)
@@ -717,6 +753,10 @@ func (p *Pager) applyTransform() {
 	if !ok {
 		return
 	}
+	if p.origBuf.Size() > guard.MaxTransformBytes {
+		p.statusMsg = fmt.Sprintf("transform skipped: file exceeds %d MiB limit", guard.MaxTransformBytes/(1024*1024))
+		return
+	}
 	out, err := tr.Transform(p.origBuf.Bytes())
 	if err != nil {
 		p.statusMsg = "transform error: " + err.Error()
@@ -726,6 +766,7 @@ func (p *Pager) applyTransform() {
 	p.transformed = true
 	p.cache.Reset(p.lang)
 	p.rebuildFilter()
+	p.rebuildMatches()
 }
 
 func (p *Pager) viewLineCount() int {
@@ -745,6 +786,8 @@ func (p *Pager) realLineIndex(viewIdx int) int {
 	return viewIdx
 }
 
+const maxIndexedMatchLines = 1_000_000
+
 func (p *Pager) rebuildFilter() {
 	p.filteredIdx = p.filteredIdx[:0]
 	if p.filterQuery == "" {
@@ -752,7 +795,7 @@ func (p *Pager) rebuildFilter() {
 	}
 	n := p.buf.LineCount()
 	for i := 0; i < n; i++ {
-		if len(findMatches(p.buf.Line(i), p.filterQuery)) > 0 {
+		if hasMatch(p.buf.Line(i), p.filterQuery) {
 			p.filteredIdx = append(p.filteredIdx, i)
 		}
 	}
@@ -764,11 +807,9 @@ func (p *Pager) rebuildMatches() {
 		return
 	}
 	total := p.viewLineCount()
-	if total > 200_000 {
-		total = 200_000
-	}
-	for i := 0; i < total; i++ {
-		if len(findMatches(p.buf.Line(p.realLineIndex(i)), p.searchQuery)) > 0 {
+	limit := min(total, maxIndexedMatchLines)
+	for i := 0; i < limit; i++ {
+		if hasMatch(p.buf.Line(p.realLineIndex(i)), p.searchQuery) {
 			p.matchLines = append(p.matchLines, i)
 		}
 	}
@@ -778,14 +819,9 @@ func (p *Pager) searchMatchBadge() string {
 	if p.searchQuery == "" || len(p.matchLines) == 0 {
 		return ""
 	}
-	cur := 0
-	for i, ln := range p.matchLines {
-		if ln >= p.topLine {
-			cur = i + 1
-			break
-		}
-	}
-	if cur == 0 {
+	idx := sort.SearchInts(p.matchLines, p.topLine)
+	cur := idx + 1
+	if idx >= len(p.matchLines) {
 		cur = len(p.matchLines)
 	}
 	return fmt.Sprintf("[%d/%d]", cur, len(p.matchLines))
@@ -795,9 +831,10 @@ func pagerHelpLines(p *Pager) []string {
 	lines := []string{
 		"j / k, ↑ / ↓     Scroll line down / up",
 		"Space / b        Page down / up",
+		"H / L            Scroll horizontally left / right",
 		"g / G            Top / bottom (live follow)",
 		"/  n / N         Smartcase search / next / prev",
-		"f                Filter visible lines",
+		"f  (Esc clears)  Filter visible lines",
 		"l / w            Toggle line numbers / word wrap",
 		"r                Reload file from disk",
 		"y                Copy focused link or file path (OSC 52)",
@@ -811,6 +848,9 @@ func pagerHelpLines(p *Pager) []string {
 	if p.allowVisual {
 		lines = append(lines, "v                Visual page / cover view")
 	}
+	if p.multiFile {
+		lines = append(lines, "{ / }            Prev / next CLI file")
+	}
 	if p.cfg.Browse {
 		lines = append(lines, "← / →  Home / u  Prev/next sibling / parent dir")
 	}
@@ -823,9 +863,32 @@ func (p *Pager) jumpMatch(dir int) bool {
 	if total == 0 || p.searchQuery == "" {
 		return false
 	}
+	if total <= maxIndexedMatchLines {
+		if len(p.matchLines) == 0 {
+			p.rebuildMatches()
+		}
+		if len(p.matchLines) == 0 {
+			return false
+		}
+		if dir > 0 {
+			idx := sort.Search(len(p.matchLines), func(i int) bool { return p.matchLines[i] > p.topLine })
+			if idx >= len(p.matchLines) {
+				idx = 0
+			}
+			p.topLine = p.matchLines[idx]
+		} else {
+			idx := sort.SearchInts(p.matchLines, p.topLine) - 1
+			if idx < 0 {
+				idx = len(p.matchLines) - 1
+			}
+			p.topLine = p.matchLines[idx]
+		}
+		p.follow = false
+		return true
+	}
 	for step := 1; step <= total; step++ {
 		idx := (p.topLine + dir*step + total) % total
-		if len(findMatches(p.buf.Line(p.realLineIndex(idx)), p.searchQuery)) > 0 {
+		if hasMatch(p.buf.Line(p.realLineIndex(idx)), p.searchQuery) {
 			p.topLine = idx
 			p.follow = false
 			return true

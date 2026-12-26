@@ -226,20 +226,9 @@ func (yamlLang) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.
 			return append(dst, lang.Span{Start: i, End: n, Kind: lang.TkComment}), state
 		}
 		if c == '"' || c == '\'' {
-			start := i
-			i++
-			for i < n {
-				if line[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if line[i] == c {
-					i++
-					break
-				}
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkString})
+			end := ScanQuotedString(line, i)
+			dst = append(dst, lang.Span{Start: i, End: end, Kind: lang.TkString})
+			i = end
 			continue
 		}
 		if (c == '&' || c == '*') && i+1 < n && isIdentStart(line[i+1]) {
@@ -276,95 +265,14 @@ func (yamlLang) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.
 }
 
 // CSS provides highlighting for .css, .scss, and .less files.
-func CSS() lang.Language { return cssLang{} }
-
-type cssLang struct{}
-
-func (cssLang) Name() string { return "CSS" }
-func (cssLang) Match(filename string, _ []byte) bool {
-	ext := strings.ToLower(filepath.Ext(filename))
-	return ext == ".css" || ext == ".scss" || ext == ".less"
-}
-func (cssLang) LexLine(line []byte, state lang.State, dst []lang.Span) ([]lang.Span, lang.State) {
-	n := len(line)
-	i := 0
-	if state == stBlockComment {
-		if end := bytes.Index(line, []byte("*/")); end >= 0 {
-			dst = append(dst, lang.Span{Start: 0, End: end + 2, Kind: lang.TkComment})
-			i = end + 2
-			state = stNone
-		} else {
-			return append(dst, lang.Span{Start: 0, End: n, Kind: lang.TkComment}), stBlockComment
-		}
-	}
-	for i < n {
-		c := line[i]
-		if c == '/' && i+1 < n && line[i+1] == '*' {
-			if end := bytes.Index(line[i+2:], []byte("*/")); end >= 0 {
-				dst = append(dst, lang.Span{Start: i, End: i + 2 + end + 2, Kind: lang.TkComment})
-				i += 2 + end + 2
-				continue
-			}
-			return append(dst, lang.Span{Start: i, End: n, Kind: lang.TkComment}), stBlockComment
-		}
-		if c == '/' && i+1 < n && line[i+1] == '/' {
-			return append(dst, lang.Span{Start: i, End: n, Kind: lang.TkComment}), state
-		}
-		if c == '@' && i+1 < n && isIdentStart(line[i+1]) {
-			start := i
-			i++
-			for i < n && (isIdentPart(line[i]) || line[i] == '-') {
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkDirective})
-			continue
-		}
-		if c == '"' || c == '\'' {
-			start := i
-			i++
-			for i < n && line[i] != c {
-				if line[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				i++
-			}
-			if i < n {
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkString})
-			continue
-		}
-		if c == '#' && i+1 < n && isIdentPart(line[i+1]) {
-			start := i
-			i++
-			for i < n && (isIdentPart(line[i]) || line[i] == '-') {
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkNumber})
-			continue
-		}
-		if c >= '0' && c <= '9' {
-			start := i
-			for i < n && (isIdentPart(line[i]) || line[i] == '.' || line[i] == '%') {
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkNumber})
-			continue
-		}
-		if isIdentStart(c) || c == '-' {
-			start := i
-			for i < n && (isIdentPart(line[i]) || line[i] == '-') {
-				i++
-			}
-			if i < n && line[i] == ':' {
-				dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkKey})
-			} else if bytes.Equal(line[start:i], []byte("important")) && start > 0 && line[start-1] == '!' {
-				dst = append(dst, lang.Span{Start: start - 1, End: i, Kind: lang.TkKeyword})
-			}
-			continue
-		}
-		i++
-	}
-	return dst, state
+func CSS() lang.Language {
+	return New(Spec{
+		LangName:     "CSS",
+		Exts:         []string{".css", ".scss", ".less"},
+		LineComment:  "//",
+		BlockComment: true,
+		AtDirectives: true,
+		HashHex:      true,
+		CSSProps:     true,
+	})
 }

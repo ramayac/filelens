@@ -213,4 +213,20 @@ func TestExtractZipPDFTorrentBinaryAndDisk(t *testing.T) {
 	if err != nil || eInfo.Format != "EPUB" || eInfo.Properties["chapters"] != "1" || eInfo.Tags["Title"] != "Book" {
 		t.Fatalf("unexpected EPUB meta: %+v err=%v", eInfo, err)
 	}
+
+	// 9. Disk EPUB + Directory metadata (-m <dir>)
+	epubDisk := filepath.Join(dir, "book.epub")
+	if err := os.WriteFile(epubDisk, eb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eDiskInfo, err := Extract(epubDisk, nil, reg)
+	if err != nil || eDiskInfo.Format != "EPUB" || eDiskInfo.Properties["chapters"] != "1" {
+		t.Fatalf("unexpected disk EPUB meta: %+v err=%v", eDiskInfo, err)
+	}
+	subDir := filepath.Join(dir, "nested")
+	_ = os.Mkdir(subDir, 0o755)
+	dInfo, err := Extract(dir, nil, reg)
+	if err != nil || dInfo.Format != "Directory" || dInfo.Properties["dirs"] != "1" || dInfo.Properties["files"] != "2" {
+		t.Fatalf("unexpected Directory meta: %+v err=%v", dInfo, err)
+	}
 }

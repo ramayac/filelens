@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/guard"
 	"github.com/ramayac/filelens/internal/lang"
+	"github.com/ramayac/filelens/internal/lang/csv"
 	"github.com/ramayac/filelens/internal/lang/golang"
 	jsonlang "github.com/ramayac/filelens/internal/lang/json"
 	"github.com/ramayac/filelens/internal/lang/markdown"
@@ -593,5 +597,165 @@ func TestWrappedLinkMouseRowMapping(t *testing.T) {
 	res, done := p.handleKey(term.KeyEvent{Kind: term.KeyMouseClick, MouseY: 1}, 5)
 	if !done || res.Action != ActionFollowLink || res.Link.Target != "guide.md" {
 		t.Errorf("expected mouse click on wrapped visual row 1 to follow guide.md, got res=%+v done=%v", res, done)
+	}
+}
+
+func TestAutoTransformRespectsMaxTransformBytes(t *testing.T) {
+	cfg := config.Default()
+	// Positive: small CSV auto-transforms into a Unicode table on open.
+	small := buffer.FromBytes("small.csv", []byte("a,b\n1,2\n"))
+	pSmall := New(small, csv.New(), cfg, Options{})
+	if !pSmall.transformed || !strings.Contains(string(pSmall.buf.Line(0)), "┌") {
+		t.Fatalf("expected small CSV to auto-transform, transformed=%v", pSmall.transformed)
+	}
+
+	// Negative: >16 MiB CSV must skip auto-transform on open AND refuse manual toggle safely.
+	oversize := make([]byte, guard.MaxTransformBytes+16)
+	for i := range oversize {
+		oversize[i] = 'a'
+	}
+	oversize[10] = '\n'
+	big := buffer.FromBytes("huge.csv", oversize)
+	pBig := New(big, csv.New(), cfg, Options{})
+	if pBig.transformed {
+		t.Fatal("expected >16 MiB CSV to skip auto-transform in interactive pager")
+	}
+	pBig.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 't'}, 20)
+	if pBig.transformed || !strings.Contains(pBig.statusMsg, "exceeds 16 MiB limit") {
+		t.Errorf("expected manual transform cap message, got transformed=%v msg=%q", pBig.transformed, pBig.statusMsg)
+	}
+}
+
+func TestHorizontalScrollInBrowseModeAndLayeredEsc(t *testing.T) {
+	buf := buffer.FromBytes("wide.txt", []byte("0123456789abcdefghijklmnopqrstuvwxyz\nmatch line\n"))
+	cfg := config.Default()
+	cfg.Browse = true
+	cfg.NoColor = true
+	p := New(buf, markdown.New(), cfg, Options{FileBadge: "(1/2)"})
+
+	// 'L' scrolls horizontally right even when Browse Mode is active; Left scrolls back before stepping siblings.
+	if _, done := p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'L'}, 10); done || p.horizCol != 8 {
+		t.Fatalf("expected L to scroll horizCol=8 in Browse Mode, got done=%v col=%d", done, p.horizCol)
+	}
+	var frame bytes.Buffer
+	_ = p.RenderFrame(&frame, 80, 6)
+	if !strings.Contains(frame.String(), "[col+8]") || !strings.Contains(frame.String(), "(1/2)") {
+		t.Errorf("expected [col+8] and (1/2) in status bar, got %q", frame.String())
+	}
+	if _, done := p.handleKey(term.KeyEvent{Kind: term.KeyLeft}, 10); done || p.horizCol != 4 {
+		t.Errorf("expected Left at col 8 to scroll to col 4 instead of sibling, got done=%v col=%d", done, p.horizCol)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyRune, Rune: 'H'}, 10)
+	if p.horizCol != 0 {
+		t.Errorf("expected H to clamp horizCol to 0, got %d", p.horizCol)
+	}
+
+	// Layered Esc: filter cleared first, then search cleared.
+	p.searchQuery = "match"
+	p.rebuildMatches()
+	p.filterQuery = "match"
+	p.rebuildFilter()
+	p.handleKey(term.KeyEvent{Kind: term.KeyEsc}, 10)
+	if p.filterQuery != "" || p.searchQuery != "match" || p.statusMsg != "filter cleared" {
+		t.Errorf("expected 1st Esc to clear filter only, filter=%q search=%q msg=%q", p.filterQuery, p.searchQuery, p.statusMsg)
+	}
+	p.handleKey(term.KeyEvent{Kind: term.KeyEsc}, 10)
+	if p.searchQuery != "" || p.statusMsg != "search cleared" {
+		t.Errorf("expected 2nd Esc to clear search, search=%q msg=%q", p.searchQuery, p.statusMsg)
+	}
+}
+
+type errAfterChunkReader struct {
+	sent bool
+}
+
+func (r *errAfterChunkReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, "first line\n"), nil
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestAsyncStreamErrSurfacedAndRenderRangeWrap(t *testing.T) {
+	buf := buffer.FromReaderAsync("stdin", &errAfterChunkReader{})
+	deadline := time.Now().Add(time.Second)
+	for !buf.Done() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if buf.Err() == nil {
+		t.Fatal("expected non-nil buffer.Err() from failing reader")
+	}
+	cfg := config.Default()
+	cfg.NoColor = true
+	p := New(buf, lang.Plain{}, cfg, Options{})
+	var frame bytes.Buffer
+	_ = p.RenderFrame(&frame, 80, 6)
+	if !strings.Contains(frame.String(), "stream error:") {
+		t.Errorf("expected stream error in status bar, got %q", frame.String())
+	}
+
+	// RenderRange with cfg.Wrap = true wraps lines cleanly.
+	wrapCfg := config.Default()
+	wrapCfg.NoColor = true
+	wrapCfg.Wrap = true
+	longBuf := buffer.FromBytes("doc.txt", []byte(strings.Repeat("word ", 25)+"\n"))
+	var out bytes.Buffer
+	if err := RenderRange(&out, longBuf, lang.Plain{}, wrapCfg, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "\n") < 2 {
+		t.Errorf("expected wrapped output to span >=2 lines, got:\n%s", out.String())
+	}
+}
+
+func TestSmartcaseHasMatchAndFindMatches(t *testing.T) {
+	line := []byte("Error loading Café config: ERROR 42")
+	if !hasMatch(line, "error") || len(findMatches(line, "error")) != 2 {
+		t.Error("expected lowercase ASCII query to match case-insensitively twice")
+	}
+	if !hasMatch(line, "ERROR") || len(findMatches(line, "ERROR")) != 1 {
+		t.Error("expected uppercase query to match case-sensitively once")
+	}
+	if !hasMatch(line, "café") || len(findMatches(line, "café")) != 1 {
+		t.Error("expected Unicode lowercase query to match Café")
+	}
+	if hasMatch(line, "missing") || hasMatch(line, "") {
+		t.Error("expected negative match on absent or empty query")
+	}
+}
+
+func BenchmarkPagerRenderFrame(b *testing.B) {
+	var sb strings.Builder
+	for range 200 {
+		sb.WriteString(`func (p *Pager) RenderFrame(out io.Writer, w, h int) error { return nil } // hot path` + "\n")
+	}
+	buf := buffer.FromBytes("pager.go", []byte(sb.String()))
+	p := New(buf, golang.New(), config.Default(), Options{})
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = p.RenderFrame(io.Discard, 100, 30)
+	}
+}
+
+func BenchmarkPagerSmartcaseSearch(b *testing.B) {
+	lines := make([][]byte, 1000)
+	for i := range lines {
+		lines[i] = []byte("2026-12-26T06:00:00Z INFO request handled latency_ms=12 status=200 path=/api/v1/items")
+	}
+	lines[777] = []byte("2026-12-26T06:00:01Z ERROR upstream timeout after 5000ms")
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		found := 0
+		for _, ln := range lines {
+			if hasMatch(ln, "timeout") {
+				found++
+			}
+		}
+		if found != 1 {
+			b.Fatal(found)
+		}
 	}
 }

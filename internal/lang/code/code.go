@@ -34,6 +34,8 @@ type Spec struct {
 	DollarVars      bool     // highlights $VAR / ${VAR}
 	AtDirectives    bool     // highlights @decorator / @annotation / @media
 	PercentMacros   bool     // highlights RPM %section / %{macro}
+	HashHex         bool     // highlights #hex / #id tokens (CSS)
+	CSSProps        bool     // highlights hyphenated property: keys and !important (CSS)
 	Keywords        map[string]struct{}
 	Types           map[string]struct{}
 }
@@ -179,20 +181,9 @@ func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]la
 
 		// Quoted strings ("..." or '...')
 		if c == '"' || c == '\'' {
-			start := i
-			i++
-			for i < n {
-				if line[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if line[i] == c {
-					i++
-					break
-				}
-				i++
-			}
-			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkString})
+			end := ScanQuotedString(line, i)
+			dst = append(dst, lang.Span{Start: i, End: end, Kind: lang.TkString})
+			i = end
 			continue
 		}
 
@@ -248,6 +239,17 @@ func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]la
 			}
 		}
 
+		// CSS #hex color or ID selector
+		if l.spec.HashHex && c == '#' && i+1 < n && isIdentPart(line[i+1]) {
+			start := i
+			i++
+			for i < n && (isIdentPart(line[i]) || line[i] == '-') {
+				i++
+			}
+			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkNumber})
+			continue
+		}
+
 		// Numbers
 		if c >= '0' && c <= '9' {
 			start := i
@@ -255,6 +257,20 @@ func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]la
 				i++
 			}
 			dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkNumber})
+			continue
+		}
+
+		// CSS properties (font-size:) and !important
+		if l.spec.CSSProps && (isIdentStart(c) || c == '-') {
+			start := i
+			for i < n && (isIdentPart(line[i]) || line[i] == '-') {
+				i++
+			}
+			if i < n && line[i] == ':' {
+				dst = append(dst, lang.Span{Start: start, End: i, Kind: lang.TkKey})
+			} else if bytes.Equal(line[start:i], []byte("important")) && start > 0 && line[start-1] == '!' {
+				dst = append(dst, lang.Span{Start: start - 1, End: i, Kind: lang.TkKeyword})
+			}
 			continue
 		}
 
@@ -276,6 +292,28 @@ func (l *Language) LexLine(line []byte, state lang.State, dst []lang.Span) ([]la
 		i++
 	}
 	return dst, state
+}
+
+// ScanQuotedString scans a single- or double-quoted literal starting at line[start]
+// (handling backslash escapes) and returns the exclusive end byte offset.
+func ScanQuotedString(line []byte, start int) int {
+	n := len(line)
+	if start >= n {
+		return n
+	}
+	quote := line[start]
+	i := start + 1
+	for i < n {
+		if line[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if line[i] == quote {
+			return i + 1
+		}
+		i++
+	}
+	return i
 }
 
 // WordSet builds a lookup set from words.

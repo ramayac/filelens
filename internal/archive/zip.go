@@ -2,6 +2,7 @@ package archive
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ const (
 // Entry describes one file or directory inside a zip archive.
 type Entry struct {
 	Name             string
+	lowerName        string
 	IsDir            bool
 	CompressedSize   uint64
 	UncompressedSize uint64
@@ -94,6 +96,7 @@ func buildListing(name string, r *zip.Reader) *Listing {
 		limit = MaxEntries
 		truncated = true
 	}
+	fileMap := make(map[string]*zip.File, limit)
 	l := &Listing{
 		Name:         name,
 		Kind:         "ZIP",
@@ -102,23 +105,24 @@ func buildListing(name string, r *zip.Reader) *Listing {
 		TotalEntries: total,
 		Truncated:    truncated,
 		readEntryFn: func(target string) ([]byte, error) {
-			for _, f := range r.File {
-				if f.Name == target {
-					rc, err := f.Open()
-					if err != nil {
-						return nil, err
-					}
-					defer rc.Close()
-					return io.ReadAll(io.LimitReader(rc, maxEntryReadBytes))
-				}
+			f, ok := fileMap[target]
+			if !ok {
+				return nil, fmt.Errorf("entry not found: %s", target)
 			}
-			return nil, fmt.Errorf("entry not found: %s", target)
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer rc.Close()
+			return io.ReadAll(io.LimitReader(rc, maxEntryReadBytes))
 		},
 	}
 	for i := 0; i < limit; i++ {
 		f := r.File[i]
+		fileMap[f.Name] = f
 		e := Entry{
 			Name:             f.Name,
+			lowerName:        strings.ToLower(f.Name),
 			IsDir:            f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/"),
 			CompressedSize:   f.CompressedSize64,
 			UncompressedSize: f.UncompressedSize64,
@@ -142,7 +146,8 @@ func (l *Listing) ReadEntry(name string) ([]byte, error) {
 
 // RenderCat writes a clean, tab-aligned zip listing for pipe/cat mode.
 func RenderCat(w io.Writer, l *Listing, noColor bool) error {
-	fmt.Fprintf(w, "%-10s %10s %10s %6s  %-16s  %s\n", "MODE", "SIZE", "PACKED", "RATIO", "MODIFIED", "NAME")
+	bw := bufio.NewWriterSize(w, 32*1024)
+	fmt.Fprintf(bw, "%-10s %10s %10s %6s  %-16s  %s\n", "MODE", "SIZE", "PACKED", "RATIO", "MODIFIED", "NAME")
 	for _, e := range l.Entries {
 		ratio := "-"
 		if e.UncompressedSize > 0 {
@@ -153,7 +158,7 @@ func RenderCat(w io.Writer, l *Listing, noColor bool) error {
 		if !noColor && e.IsDir {
 			name = "\x1b[1;38;5;81m" + name + "\x1b[0m"
 		}
-		fmt.Fprintf(w, "%-10s %10s %10s %6s  %-16s  %s\n",
+		fmt.Fprintf(bw, "%-10s %10s %10s %6s  %-16s  %s\n",
 			e.Mode.String(),
 			HumanSize(e.UncompressedSize),
 			HumanSize(e.CompressedSize),
@@ -162,7 +167,7 @@ func RenderCat(w io.Writer, l *Listing, noColor bool) error {
 			name,
 		)
 	}
-	return nil
+	return bw.Flush()
 }
 
 type sortMode uint8
@@ -189,25 +194,26 @@ func (s sortMode) String() string {
 
 // Run starts the interactive read-only zip/ISO inspector TUI.
 // Pressing Enter on a file invokes onOpen(entryName, entryBytes).
-func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, data []byte) error) (nav.BrowseAction, error) {
+func Run(tty *term.TTY, l *Listing, cfg config.Config, multiFile bool, onOpen func(name string, data []byte) error) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 	iconMode := term.ResolveIconMode(cfg.Icons, cfg.NoColor)
-	selected := 0
-	top := 0
+	scr := term.NewScreen(tty.Out())
+	var ls term.ListState
 	sortBy := sortPath
-	filter := ""
-	filtering := false
-	statusMsg := ""
-	showHelp := false
 
 	entries := make([]Entry, len(l.Entries))
-	copy(entries, l.Entries)
+	for i, e := range l.Entries {
+		if e.lowerName == "" {
+			e.lowerName = strings.ToLower(e.Name)
+		}
+		entries[i] = e
+	}
 
 	applyFilterAndSort := func() []Entry {
-		var out []Entry
-		lowFilter := strings.ToLower(filter)
+		out := make([]Entry, 0, len(entries))
+		lowFilter := strings.ToLower(ls.Filter)
 		for _, e := range entries {
-			if lowFilter == "" || strings.Contains(strings.ToLower(e.Name), lowFilter) {
+			if lowFilter == "" || strings.Contains(e.lowerName, lowFilter) {
 				out = append(out, e)
 			}
 		}
@@ -231,16 +237,11 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 	render := func() error {
 		w, h := tty.Size()
 		bodyH := max(h-2, 1)
-		if selected >= len(view) {
-			selected = max(len(view)-1, 0)
-		}
-		top = term.ClampScrolloff(selected, top, len(view), bodyH, 4)
+		ls.Clamp(len(view), bodyH)
 
-		scr := term.NewScreen(tty.Out())
 		scr.BeginFrame()
 		dst := scr.Buf()
 
-		// Header
 		kind := l.Kind
 		if kind == "" {
 			kind = "ZIP"
@@ -254,71 +255,56 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 		term.WriteBar(dst, hdr, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString("\r\n")
 
-		// Rows
 		if len(view) == 0 {
 			emptyMsg := "  (empty archive)"
-			if filter != "" {
-				emptyMsg = fmt.Sprintf("  (no matches for %q)", filter)
+			if ls.Filter != "" {
+				emptyMsg = fmt.Sprintf("  (no matches for %q)", ls.Filter)
 			}
 			term.WriteEmptyBody(dst, emptyMsg, w, bodyH, cfg.NoColor)
 		} else {
 			for row := 0; row < bodyH; row++ {
-				idx := top + row
+				idx := ls.Top + row
 				if idx >= len(view) {
 					dst.WriteString(term.ClearEOL + "\r\n")
 					continue
 				}
 				e := view[idx]
-				marker := "  "
-				if idx == selected {
-					marker = "> "
-					if !cfg.NoColor {
-						dst.WriteString(term.ReverseOn)
-					}
-				}
 				icon := term.FileIcon(e.Name, e.IsDir, false, iconMode)
-				var line string
-				if cfg.NoColor || idx == selected {
-					line = fmt.Sprintf("%s%9s  %9s  %-16s  %s%s",
-						marker, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
-						e.Modified.Format("2006-01-02 15:04"), icon, e.Name)
-				} else {
-					dim := "\x1b[38;5;244m"
-					nameDisp := term.HighlightSubstring(e.Name, filter, false)
+				rawSz := HumanSize(e.UncompressedSize)
+				pakSz := HumanSize(e.CompressedSize)
+				modStr := e.Modified.Format("2006-01-02 15:04")
+				plainBody := fmt.Sprintf("%9s  %9s  %-16s  %s%s", rawSz, pakSz, modStr, icon, e.Name)
+				colorBody := plainBody
+				if !cfg.NoColor && idx != ls.Selected {
+					nameDisp := term.HighlightSubstring(e.Name, ls.Filter, false)
+					cIcon := icon
 					if e.IsDir {
-						icon = "\x1b[1;38;5;81m" + icon + term.Reset
+						cIcon = "\x1b[1;38;5;81m" + icon + term.Reset
 						nameDisp = "\x1b[1;38;5;81m" + nameDisp + term.Reset
 					}
-					line = fmt.Sprintf("%s%s%9s  %9s  %-16s%s  %s%s",
-						marker, dim, HumanSize(e.UncompressedSize), HumanSize(e.CompressedSize),
-						e.Modified.Format("2006-01-02 15:04"), term.Reset, icon, nameDisp)
+					colorBody = fmt.Sprintf("\x1b[38;5;244m%9s  %9s  %-16s%s  %s%s",
+						rawSz, pakSz, modStr, term.Reset, cIcon, nameDisp)
 				}
-				cut, u := term.SliceCols(line, 0, w)
-				dst.WriteString(cut)
-				if idx == selected && u < w {
-					dst.WriteString(strings.Repeat(" ", w-u))
-				}
-				if idx == selected && !cfg.NoColor {
-					dst.WriteString(term.Reset)
-				}
-				dst.WriteString(term.ClearEOL + "\r\n")
+				ls.WriteRow(dst, w, idx, plainBody, colorBody, cfg.NoColor)
 			}
 		}
 
-		// Footer
 		footer := " ?:help  Enter:inspect  y:copy  /:filter  s:sort  q:quit"
 		if cfg.Browse {
 			footer = " ?:help  Enter:inspect  ←/→:sibling  Home/u:dir  y:copy  /:filter  s:sort  q:quit"
 		}
-		if filtering {
-			footer = "/" + filter + "_"
-		} else if statusMsg != "" {
-			footer = " " + statusMsg
+		if multiFile {
+			footer = " {/}:file " + footer
+		}
+		if ls.Filtering {
+			footer = "/" + ls.Filter + "_"
+		} else if ls.StatusMsg != "" {
+			footer = " " + ls.StatusMsg
 		}
 		term.WriteBar(dst, footer, w, theme.StatusBar, cfg.NoColor)
 		dst.WriteString(term.ClearEOL)
-		if showHelp {
-			term.RenderOverlay(dst, w, h, "Archive Inspector Help", []string{
+		if ls.ShowHelp {
+			helpLines := []string{
 				"j / k, ↑ / ↓     Move cursor down / up",
 				"Enter            Inspect entry in memory",
 				"/                Filter entries by path",
@@ -326,8 +312,12 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 				"y                Copy archive path (OSC 52)",
 				"← / →            Prev / next sibling (Browse Mode)",
 				"Home / u         Parent folder (Browse Mode)",
-				"q / Esc          Quit",
-			}, "Press ?, Esc, or q to close", cfg.NoColor)
+			}
+			if multiFile {
+				helpLines = append(helpLines, "{ / }            Prev / next CLI file")
+			}
+			helpLines = append(helpLines, "q / Esc          Quit")
+			term.RenderOverlay(dst, w, h, "Archive Inspector Help", helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -352,33 +342,22 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			}
 			ev = k
 		}
-		statusMsg = ""
+		ls.StatusMsg = ""
 
-		if showHelp {
+		if ls.ShowHelp {
 			if ev.Kind == term.KeyCtrlC {
 				return nav.BrowseQuit, nil
 			}
-			showHelp = false
+			ls.ShowHelp = false
 			if err := render(); err != nil {
 				return nav.BrowseQuit, err
 			}
 			continue
 		}
 
-		if filtering {
-			switch ev.Kind {
-			case term.KeyEsc, term.KeyCtrlC:
-				filtering = false
-			case term.KeyEnter:
-				filtering = false
-			case term.KeyBackspace:
-				filter = term.TrimLastRune(filter)
+		if ls.Filtering {
+			if ls.HandleFilterKey(ev) {
 				view = applyFilterAndSort()
-				selected, top = 0, 0
-			case term.KeyRune:
-				filter += string(ev.Rune)
-				view = applyFilterAndSort()
-				selected, top = 0, 0
 			}
 			if err := render(); err != nil {
 				return nav.BrowseQuit, err
@@ -386,55 +365,31 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, onOpen func(name string, 
 			continue
 		}
 
-		if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, false); ok {
+		if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, multiFile, false); ok {
 			return act, nil
 		}
+		if ls.HandleNavKey(ev, len(view)) {
+			if err := render(); err != nil {
+				return nav.BrowseQuit, err
+			}
+			continue
+		}
 		switch ev.Kind {
-		case term.KeyUp, term.KeyMouseWheelUp:
-			if selected > 0 {
-				selected--
-			}
-		case term.KeyDown, term.KeyMouseWheelDown:
-			if selected < len(view)-1 {
-				selected++
-			}
-		case term.KeyPgUp:
-			selected = max(selected-10, 0)
-		case term.KeyPgDn:
-			selected = min(selected+10, max(len(view)-1, 0))
-		case term.KeyEnd:
-			selected = max(len(view)-1, 0)
 		case term.KeyEnter:
-			if selected >= 0 && selected < len(view) && !view[selected].IsDir && onOpen != nil {
-				e := view[selected]
+			if ls.Selected >= 0 && ls.Selected < len(view) && !view[ls.Selected].IsDir && onOpen != nil {
+				e := view[ls.Selected]
 				raw, err := l.ReadEntry(e.Name)
 				if err != nil {
-					statusMsg = "read error: " + err.Error()
+					ls.StatusMsg = "read error: " + err.Error()
 				} else if err := onOpen(e.Name, raw); err != nil {
-					statusMsg = "view error: " + err.Error()
+					ls.StatusMsg = "view error: " + err.Error()
 				}
 			}
 		case term.KeyRune:
 			switch ev.Rune {
-			case '?':
-				showHelp = true
 			case 'y':
 				_ = term.CopyOSC52(tty.Out(), l.Name)
-				statusMsg = "copied path: " + filepath.Base(l.Name)
-			case 'j':
-				if selected < len(view)-1 {
-					selected++
-				}
-			case 'k':
-				if selected > 0 {
-					selected--
-				}
-			case 'g':
-				selected = 0
-			case 'G':
-				selected = max(len(view)-1, 0)
-			case '/':
-				filtering = true
+				ls.StatusMsg = "copied path: " + filepath.Base(l.Name)
 			case 's':
 				sortBy = (sortBy + 1) % 4
 				view = applyFilterAndSort()
