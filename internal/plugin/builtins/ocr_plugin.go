@@ -119,10 +119,17 @@ func runOCRPager(tty *term.TTY, title string, content []byte, cfg config.Config)
 	if err != nil {
 		return plugin.ActionOutcome{}, err
 	}
-	if res.Action == pager.ActionOpenPlugins {
+	switch res.Action {
+	case pager.ActionOpenPlugins:
 		return plugin.ActionOutcome{BrowseAct: nav.BrowseOpenPlugins, ExitViewer: true}, nil
+	case pager.ActionQuit, pager.ActionBack:
+		return plugin.ActionOutcome{}, nil
+	case pager.ActionPluginKey:
+		// 'o' and 'v' toggle back to the caller visual view.
+		return plugin.ActionOutcome{}, nil
+	default:
+		return plugin.ActionOutcome{}, nil
 	}
-	return plugin.ActionOutcome{}, nil
 }
 
 func (p *ocrPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.ActionSpec {

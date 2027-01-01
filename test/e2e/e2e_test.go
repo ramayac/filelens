@@ -896,4 +896,45 @@ EOF
 	s.waitFor("screenshot.png", 2*time.Second)
 	s.send("q")
 	s.waitExit(2 * time.Second)
+
+	// 4. Scanned PDF: -m --ocr --json, --ocr --cat, and visual PDF 'b' boxes + 'P' drawer page preservation
+	if _, err := exec.LookPath("pdftoppm"); err == nil {
+		scanPDFPath := filepath.Join(dir, "scanned.pdf")
+		scanRaw := "%PDF-1.4\n" +
+			"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+			"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n" +
+			"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+			"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+			"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+		if err := os.WriteFile(scanPDFPath, []byte(scanRaw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		pdfMetaCmd := exec.Command(bin, "-m", "--ocr", "--json", scanPDFPath)
+		pdfMetaCmd.Env = append(os.Environ(), ocrEnv...)
+		pdfMetaOut, err := pdfMetaCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("scanned PDF -m --ocr --json failed: %v\n%s", err, pdfMetaOut)
+		}
+		for _, want := range []string{`"ocr_pages": "2/2"`, `"ocr_spans": "4"`, `INV-9042`} {
+			if !strings.Contains(string(pdfMetaOut), want) {
+				t.Errorf("scanned PDF -m --ocr --json missing %s:\n%s", want, pdfMetaOut)
+			}
+		}
+
+		sp := startPTYWithEnv(t, append(ocrEnv, "FILELENS_OCR=1"), "--no-color", scanPDFPath)
+		sp.waitFor("v:visual", 2*time.Second)
+		sp.send("v")
+		sp.waitFor("[Page 1/2]", 3*time.Second)
+		sp.send("n")
+		sp.waitFor("[Page 2/2]", 3*time.Second)
+		sp.send("b")
+		sp.waitFor("OCR boxes: 2 span(s) via picgrep", 3*time.Second)
+		sp.send("P")
+		sp.waitFor("FileLens Plugins & Mods", 2*time.Second)
+		sp.send("P")
+		sp.waitFor("[Page 2/2]", 3*time.Second)
+		sp.send("q")
+		sp.waitExit(2 * time.Second)
+	}
 }

@@ -66,6 +66,7 @@ func run(args []string) int {
 
 	host := builtins.NewDefaultHost()
 	cfgPath := plugin.ResolveConfigPath(os.Getenv)
+	host.SetConfigPath(cfgPath)
 	fileConfigs, err := plugin.LoadFileConfigs(cfgPath, host)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)

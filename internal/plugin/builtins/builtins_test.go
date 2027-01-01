@@ -454,4 +454,31 @@ EOF
 	if err != nil || ann == nil || badge != "ocr:1" || !strings.Contains(msg, "1 span(s)") {
 		t.Fatalf("OCR 'b' ToggleOverlay failed: badge=%q msg=%q err=%v", badge, msg, err)
 	}
+
+	// 4. ViewerActions on ViewerPDFVisual exposes both 'o' (page OCR pager) and 'b' (page bounding boxes)
+	if pdfview.VisualTool() != "" {
+		pdfPath := filepath.Join(dir, "visual.pdf")
+		if err := os.WriteFile(pdfPath, buildSimplePDFWithText(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pdfActs := host.ViewerActions(plugin.ViewerContext{
+			Kind:       plugin.ViewerPDFVisual,
+			Name:       pdfPath,
+			DiskPath:   pdfPath,
+			PageGetter: func() int { return 1 },
+			Host:       host,
+			Reg:        reg,
+		})
+		if len(pdfActs) != 2 || pdfActs[0].Key != 'o' || pdfActs[1].Key != 'b' {
+			t.Fatalf("expected 'o' and 'b' OCR actions on ViewerPDFVisual, got %+v", pdfActs)
+		}
+		pAnn, pBadge, _, err := pdfActs[1].ToggleOverlay(image.NewRGBA(image.Rect(0, 0, 20, 20)))
+		if err != nil || pAnn == nil || pBadge != "ocr:1" {
+			t.Fatalf("ViewerPDFVisual 'b' ToggleOverlay failed: badge=%q err=%v", pBadge, err)
+		}
+		quitPDFTTY := term.NewTestTTY(fOut, term.KeyEvent{Kind: term.KeyRune, Rune: 'o'})
+		if oc, err := pdfActs[0].Run(quitPDFTTY, cfg, false); err != nil || oc.ExitViewer {
+			t.Fatalf("ViewerPDFVisual 'o' pager return failed: oc=%+v err=%v", oc, err)
+		}
+	}
 }

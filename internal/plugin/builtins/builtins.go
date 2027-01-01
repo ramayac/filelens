@@ -648,19 +648,25 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 		Run: func(tty *term.TTY, cfg config.Config, _ bool) (plugin.ActionOutcome, error) {
 			covCfg := cfg
 			covCfg.Browse = false
-			metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
-			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
-				Kind: plugin.ViewerImage,
-				Name: filepath.Base(targetPath) + " [cover]",
-				Data: book.CoverData,
-				Host: vctx.Host,
-				Reg:  vctx.Reg,
-			}, covCfg, false)
-			act, _ := imageview.RunWithExtras(tty, filepath.Base(targetPath)+" [cover]", book.CoverData, metaLines, covCfg, false, extras)
-			if act == nav.BrowseOpenPlugins {
-				return plugin.ActionOutcome{BrowseAct: nav.BrowseOpenPlugins, ExitViewer: true}, nil
+			coverTitle := filepath.Base(targetPath) + " [cover]"
+			for {
+				metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
+				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+					Kind: plugin.ViewerImage,
+					Name: coverTitle,
+					Data: book.CoverData,
+					Host: vctx.Host,
+					Reg:  vctx.Reg,
+				}, covCfg, false)
+				act, _ := imageview.RunWithExtras(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
+				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
+					_, _ = plugin.RunDrawer(tty, vctx.Host, vctx.Host.ConfigPath(), covCfg)
+					if vctx.Host.IsEnabled("epub_cover") {
+						continue
+					}
+				}
+				return plugin.ActionOutcome{}, nil
 			}
-			return plugin.ActionOutcome{}, nil
 		},
 	}}
 }
@@ -701,28 +707,37 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 				}, nil
 			}
 			curPage := 1
-			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
-				Kind:       plugin.ViewerPDFVisual,
-				Name:       pdfPath,
-				DiskPath:   pdfPath,
-				Meta:       doc,
-				PageGetter: func() int { return curPage },
-				Host:       vctx.Host,
-				Reg:        vctx.Reg,
-			}, cfg, multiFile)
-			vAct, err := pdfview.RunVisualAtPage(tty, pdfPath, doc, &curPage, cfg, multiFile, extras)
-			if err != nil {
+			for {
+				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+					Kind:       plugin.ViewerPDFVisual,
+					Name:       pdfPath,
+					DiskPath:   pdfPath,
+					Meta:       doc,
+					PageGetter: func() int { return curPage },
+					Host:       vctx.Host,
+					Reg:        vctx.Reg,
+				}, cfg, multiFile)
+				vAct, err := pdfview.RunVisualAtPage(tty, pdfPath, doc, &curPage, cfg, multiFile, extras)
+				if err != nil {
+					return plugin.ActionOutcome{
+						StatusMsg: "visual PDF error: " + err.Error(),
+					}, nil
+				}
+				if vAct == nav.BrowseOpenPlugins && vctx.Host != nil {
+					_, _ = plugin.RunDrawer(tty, vctx.Host, vctx.Host.ConfigPath(), cfg)
+					if vctx.Host.IsEnabled("pdf_visual") {
+						continue
+					}
+					return plugin.ActionOutcome{}, nil
+				}
+				if vAct == nav.BrowseSwitchToText {
+					return plugin.ActionOutcome{}, nil
+				}
 				return plugin.ActionOutcome{
-					StatusMsg: "visual PDF error: " + err.Error(),
+					BrowseAct:  vAct,
+					ExitViewer: true,
 				}, nil
 			}
-			if vAct == nav.BrowseSwitchToText {
-				return plugin.ActionOutcome{}, nil
-			}
-			return plugin.ActionOutcome{
-				BrowseAct:  vAct,
-				ExitViewer: true,
-			}, nil
 		},
 	}}
 }

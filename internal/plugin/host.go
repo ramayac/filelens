@@ -200,6 +200,7 @@ type Host struct {
 	entries   []*entry
 	byID      map[string]*entry
 	activeCfg config.Config
+	cfgPath   string
 }
 
 // NewHost creates a Host populated with plugins in deterministic registration order.
@@ -332,6 +333,27 @@ func (h *Host) SetConfig(cfg config.Config) {
 	}
 	h.mu.Lock()
 	h.activeCfg = cfg
+	h.mu.Unlock()
+}
+
+// ConfigPath returns the XDG config.json persistence path associated with Host.
+func (h *Host) ConfigPath() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.RLock()
+	p := h.cfgPath
+	h.mu.RUnlock()
+	return p
+}
+
+// SetConfigPath associates an XDG config.json persistence path with Host.
+func (h *Host) SetConfigPath(path string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.cfgPath = path
 	h.mu.Unlock()
 }
 
