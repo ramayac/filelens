@@ -264,15 +264,16 @@ func VisualTool() string {
 	return ""
 }
 
-// RenderPagePNG renders a 1-based PDF page to PNG bytes using pdftoppm or mutool.
-func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
+// WithRenderedPagePNG renders a 1-based PDF page to a temporary PNG file via pdftoppm or mutool,
+// invokes fn with the rendered PNG path, and removes the temporary directory before returning.
+func WithRenderedPagePNG(pdfPath string, page int, fn func(pngPath string) error) error {
 	tool := VisualTool()
 	if tool == "" {
-		return nil, errors.New("install pdftoppm (poppler) or mutool (mupdf) for visual PDF mode")
+		return errors.New("install pdftoppm (poppler) or mutool (mupdf) for visual PDF mode")
 	}
 	tmpDir, err := os.MkdirTemp("", "filelens-pdf-*")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
@@ -290,20 +291,20 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 		cmd = exec.CommandContext(ctx, "mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr) // #nosec G204 -- fixed mutool binary with timeout
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))
 	}
-	return os.ReadFile(outPNG)
+	return fn(outPNG)
 }
 
-// RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
-func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
-	return RunVisualWithExtras(tty, pdfPath, doc, cfg, multiFile, nil)
-}
-
-// RunVisualWithExtras renders PDF pages visually with optional plugin-contributed ExtraKeys.
-func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
-	startPage := 1
-	return RunVisualAtPage(tty, pdfPath, doc, &startPage, cfg, multiFile, extraKeys)
+// RenderPagePNG renders a 1-based PDF page to PNG bytes using pdftoppm or mutool.
+func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
+	var data []byte
+	err := WithRenderedPagePNG(pdfPath, page, func(pngPath string) error {
+		var rerr error
+		data, rerr = os.ReadFile(pngPath) // #nosec G304 -- outPNG inside freshly created 0700 MkdirTemp
+		return rerr
+	})
+	return data, err
 }
 
 // RunVisualAtPage renders PDF pages visually starting at *pagePtr (1-based), updating *pagePtr
@@ -380,8 +381,11 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 			}
 			return nil
 		},
-		RenderBody: func(dst *bytes.Buffer, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
-			imageview.WriteFrameCached(dst, cachedImg, cachedKittyB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
+		BaseImage: func() (image.Image, string) {
+			return cachedImg, cachedKittyB64
+		},
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge string, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
+			imageview.WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
 			hints := "?:help  n/p:page  z:size  y:copy" + extraHints + "  v:text  q:quit"
 			if cfg.Browse {
 				hints = "?:help  n/p:page  z:size  y:copy" + extraHints + "  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
@@ -389,7 +393,11 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			return fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
+			badge := ""
+			if overlayBadge != "" {
+				badge = " [" + overlayBadge + "]"
+			}
+			return fmt.Sprintf(" %s [Page %d/%d] [%s]%s │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, badge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *imageview.ScaleMode) (nav.BrowseAction, bool) {
 			switch ev.Kind {
@@ -409,7 +417,7 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 					if curPage < doc.NumPages {
 						syncPage(curPage + 1)
 					}
-				case 'p', 'b', 'k':
+				case 'p', 'k':
 					if curPage > 1 {
 						syncPage(curPage - 1)
 					}

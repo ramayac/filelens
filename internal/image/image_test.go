@@ -6,8 +6,14 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/nav"
+	"github.com/ramayac/filelens/internal/term"
 )
 
 func TestSniffFormat(t *testing.T) {
@@ -114,5 +120,70 @@ func TestDetectProtocolAndScaleModeString(t *testing.T) {
 	}
 	if ModeFit.String() != "fit" || ModeWide.String() != "wide" || ModeOrig.String() != "orig" {
 		t.Errorf("unexpected scale mode strings: %q %q %q", ModeFit, ModeWide, ModeOrig)
+	}
+}
+
+func TestRunViewerToggleOverlayAndExtraKeyPrecedence(t *testing.T) {
+	outFile, err := os.Create(filepath.Join(t.TempDir(), "tty.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outFile.Close()
+
+	base := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	annotated := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	annotated.SetRGBA(0, 0, color.RGBA{R: 52, G: 211, B: 153, A: 255})
+
+	overlayCalls := 0
+	onKeyCalledForB := false
+	var seenBadges []string
+
+	tty := term.NewTestTTY(outFile,
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'b'}, // toggle ON
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'b'}, // toggle OFF
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'b'}, // toggle ON (must hit cache)
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'q'}, // quit
+	)
+	cfg := config.Default()
+	cfg.NoColor = true
+
+	_, err = RunViewer(tty, cfg, ViewerSpec{
+		Path:      "test.png",
+		HelpTitle: "Test",
+		ExtraKeys: []ExtraKey{{
+			Key:  'b',
+			Hint: "b:box",
+			ToggleOverlay: func(_ image.Image) (image.Image, string, string, error) {
+				overlayCalls++
+				return annotated, "ocr:1", "OCR boxes: 1 span(s)", nil
+			},
+		}},
+		BaseImage: func() (image.Image, string) {
+			return base, ""
+		},
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, badge string, proto Protocol, w, h, bodyH int, scale ScaleMode) string {
+			seenBadges = append(seenBadges, badge)
+			WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scale, 1.0, true)
+			return " test.png"
+		},
+		OnKey: func(ev term.KeyEvent, _ *ScaleMode) (nav.BrowseAction, bool) {
+			if ev.Kind == term.KeyRune && ev.Rune == 'b' {
+				onKeyCalledForB = true
+			}
+			return nav.BrowseQuit, false
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunViewer failed: %v", err)
+	}
+	if onKeyCalledForB {
+		t.Fatal("ExtraKey 'b' should not fall through to ViewerSpec.OnKey")
+	}
+	if overlayCalls != 1 {
+		t.Fatalf("expected ToggleOverlay cached to 1 call for unchanged base image, got %d", overlayCalls)
+	}
+	// Frames: initial ("") -> b ON ("ocr:1") -> b OFF ("") -> b ON ("ocr:1")
+	if len(seenBadges) < 4 || seenBadges[0] != "" || seenBadges[1] != "ocr:1" || seenBadges[2] != "" || seenBadges[3] != "ocr:1" {
+		t.Fatalf("unexpected overlay badge sequence: %#v", seenBadges)
 	}
 }

@@ -3,7 +3,6 @@ package builtins
 import (
 	"bytes"
 	"fmt"
-	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -161,26 +160,16 @@ func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 	out := make([]imageview.ExtraKey, 0, len(specs))
 	for _, sp := range specs {
 		runFn := sp.Run
-		overlayFn := sp.ToggleOverlay
 		ek := imageview.ExtraKey{
-			Key:      sp.Key,
-			Hint:     sp.Hint,
-			HelpLine: sp.HelpLine,
+			Key:           sp.Key,
+			Hint:          sp.Hint,
+			HelpLine:      sp.HelpLine,
+			ToggleOverlay: sp.ToggleOverlay,
 		}
 		if runFn != nil {
 			ek.OnPress = func(tty *term.TTY) (nav.BrowseAction, bool, string, error) {
 				oc, err := runFn(tty, cfg, multiFile)
 				return oc.BrowseAct, oc.ExitViewer, oc.StatusMsg, err
-			}
-		}
-		if overlayFn != nil {
-			ek.ToggleOverlay = func(base image.Image) (image.Image, string, string, error) {
-				ann, badge, msg, err := overlayFn(base)
-				if err != nil {
-					return nil, "", "", err
-				}
-				annImg, _ := ann.(image.Image)
-				return annImg, badge, msg, nil
 			}
 		}
 		out = append(out, ek)

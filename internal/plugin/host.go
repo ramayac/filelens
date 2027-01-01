@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"io"
 	"slices"
 	"strings"
@@ -158,10 +159,8 @@ type ActionSpec struct {
 	Hint          string
 	HelpLine      string
 	Run           func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
-	ToggleOverlay imageviewOverlayFn
+	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }
-
-type imageviewOverlayFn = func(base any) (annotated any, badge string, statusMsg string, err error)
 
 // ViewerActionPlugin is an optional hook for plugins that contribute keybindings
 // and secondary views (e.g. 'v' visual PDF pages, 'v' EPUB cover art, or 'o' OCR)
