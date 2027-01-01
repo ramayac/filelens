@@ -421,6 +421,11 @@ EOF
 		if err != nil || scannedInfo.Properties["ocr_text"] != "Hello OCR" || scannedInfo.Properties["ocr_pages"] != "1/1" {
 			t.Fatalf("expected scanned PDF -m --ocr enrichment, got info=%+v err=%v", scannedInfo, err)
 		}
+		var scannedCat bytes.Buffer
+		scannedTarget := plugin.Target{Name: "scanned.pdf", Head: scannedPDF, Data: scannedPDF, Size: int64(len(scannedPDF))}
+		if ok, err := host.RenderCat(&scannedCat, scannedTarget, plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}); !ok || err != nil || !strings.Contains(scannedCat.String(), "Hello OCR") {
+			t.Fatalf("expected scanned PDF --ocr RenderCat via CatOverridePlugin, ok=%v err=%v out=%q", ok, err, scannedCat.String())
+		}
 	}
 
 	// 3. ViewerActions on ViewerImage ('o' pager + 'b' ToggleOverlay)

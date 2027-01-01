@@ -380,13 +380,31 @@ func (*fullHookStub) ViewerActions(_ ViewerContext) []ActionSpec {
 	}}
 }
 
+type catOverrideStub struct {
+	stubPlugin
+}
+
+func (*catOverrideStub) RenderCatOverride(w io.Writer, t Target, _ InspectEnv) (bool, error) {
+	if !strings.HasSuffix(t.Name, ".custom") {
+		return false, nil
+	}
+	_, _ = w.Write([]byte("override-cat"))
+	return true, nil
+}
+
 func TestHostDispatchHooksAndAllToggle(t *testing.T) {
 	fp := &fullHookStub{stubPlugin: stubPlugin{id: "custom", title: "Custom", group: GroupHelpers, defaultOn: true}}
-	h := NewHost(fp)
+	co := &catOverrideStub{stubPlugin: stubPlugin{id: "override", title: "Override", group: GroupHelpers, defaultOn: false}}
+	h := NewHost(fp, co)
 
 	var catBuf bytes.Buffer
 	if ok, err := h.RenderCat(&catBuf, Target{Name: "a.custom"}, InspectEnv{}); !ok || err != nil || catBuf.String() != "custom-cat" {
 		t.Fatalf("RenderCat hook failed: ok=%v err=%v out=%q", ok, err, catBuf.String())
+	}
+	_, _ = h.SetEnabled("override", true, "")
+	catBuf.Reset()
+	if ok, err := h.RenderCat(&catBuf, Target{Name: "a.custom"}, InspectEnv{}); !ok || err != nil || catBuf.String() != "override-cat" {
+		t.Fatalf("CatOverridePlugin hook failed: ok=%v err=%v out=%q", ok, err, catBuf.String())
 	}
 	if res, err := h.InspectInteractive(nil, Target{Name: "a.custom"}, InspectEnv{}); err != nil || !res.Handled {
 		t.Fatalf("InspectInteractive hook failed: %+v %v", res, err)

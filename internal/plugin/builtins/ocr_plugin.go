@@ -334,98 +334,143 @@ func hasPDFText(doc *pdfview.Document) bool {
 	return false
 }
 
-func (p *ocrPlugin) enrichScannedPDFMeta(t meta.EnrichTarget, info *meta.Info, hostCfg config.Config, minConf float64) {
-	pdfPath := t.DiskPath
-	if pdfPath == "" {
-		if len(t.Data) == 0 {
-			return
-		}
-		tmpDir, err := os.MkdirTemp("", "filelens-pdf-ocr-*")
-		if err != nil {
-			info.Properties["ocr_error"] = err.Error()
-			return
-		}
-		defer func() { _ = os.RemoveAll(tmpDir) }()
-		pdfPath = filepath.Join(tmpDir, "input.pdf")
-		if err := os.WriteFile(pdfPath, t.Data, 0o600); err != nil {
-			info.Properties["ocr_error"] = err.Error()
-			return
-		}
+func withPDFDiskPath(diskPath string, data []byte, fn func(pdfPath string) error) error {
+	if diskPath != "" {
+		return fn(diskPath)
 	}
-
-	f, err := os.Open(pdfPath) // #nosec G304 -- validated local file or freshly created 0600 temp file
+	if len(data) == 0 {
+		return nil
+	}
+	tmpDir, err := os.MkdirTemp("", "filelens-pdf-ocr-*")
 	if err != nil {
-		info.Properties["ocr_error"] = err.Error()
-		return
+		return err
 	}
-	fi, statErr := f.Stat()
-	if statErr != nil {
-		_ = f.Close()
-		info.Properties["ocr_error"] = statErr.Error()
-		return
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	tmpPDF := filepath.Join(tmpDir, "input.pdf")
+	if err := os.WriteFile(tmpPDF, data, 0o600); err != nil {
+		return err
 	}
-	doc, err := pdfview.ParseReaderAt(t.Name, f, fi.Size(), true)
-	_ = f.Close()
-	if err != nil || doc == nil {
-		return
-	}
-	if p.host.IsEnabled("pdf_visual") {
-		pdfview.EnrichFromPoppler(pdfPath, doc)
-	}
-	if hasPDFText(doc) || doc.NumPages <= 0 {
-		return
-	}
-	if !ocr.Available(hostCfg.PicgrepBin) {
-		info.Properties["ocr_error"] = ocr.ErrUnavailable.Error()
-		return
-	}
-	if pdfview.VisualTool() == "" {
-		info.Properties["ocr_error"] = "PDF OCR requires pdftoppm (poppler) or mutool (mupdf)"
-		return
-	}
-
-	limit := min(doc.NumPages, maxOCRPDFPages)
-	var allSpans []ocr.Span
-	var pageTexts []string
-	pack := ""
-	for page := 1; page <= limit; page++ {
-		res, err := ocrPDFPage(pdfPath, page, hostCfg.PicgrepBin, minConf, hostCfg.Debug)
-		if err != nil {
-			info.Properties["ocr_error"] = err.Error()
-			return
-		}
-		if pack == "" && res.Pack != "" {
-			pack = res.Pack
-		}
-		allSpans = append(allSpans, res.Spans...)
-		if res.Text != "" {
-			pageTexts = append(pageTexts, res.Text)
-		}
-	}
-	info.Properties["ocr_pages"] = fmt.Sprintf("%d/%d", limit, doc.NumPages)
-	recordOCRProperties(info, "picgrep", pack, allSpans, strings.Join(pageTexts, "\n\n"))
+	return fn(tmpPDF)
 }
 
-func renderImageOCRCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	if env.Host == nil || !env.Host.IsEnabled("ocr") || !env.Cfg.OCR {
+func ocrPDFPages(pdfPath string, numPages int, customBin string, minConf float64, debug bool, failFast bool) ([]*ocr.Result, error) {
+	limit := min(numPages, maxOCRPDFPages)
+	results := make([]*ocr.Result, limit)
+	for page := 1; page <= limit; page++ {
+		res, err := ocrPDFPage(pdfPath, page, customBin, minConf, debug)
+		if err != nil {
+			if failFast {
+				return nil, err
+			}
+			continue
+		}
+		results[page-1] = res
+	}
+	return results, nil
+}
+
+func (p *ocrPlugin) enrichScannedPDFMeta(t meta.EnrichTarget, info *meta.Info, hostCfg config.Config, minConf float64) {
+	err := withPDFDiskPath(t.DiskPath, t.Data, func(pdfPath string) error {
+		doc, _, err := parsePDFTarget(
+			plugin.Target{Name: t.Name, DiskPath: pdfPath, Regular: true},
+			plugin.InspectEnv{Cfg: hostCfg, Host: p.host},
+		)
+		if err != nil || doc == nil || hasPDFText(doc) || doc.NumPages <= 0 {
+			return err
+		}
+		if !ocr.Available(hostCfg.PicgrepBin) {
+			return ocr.ErrUnavailable
+		}
+		if pdfview.VisualTool() == "" {
+			return fmt.Errorf("PDF OCR requires pdftoppm (poppler) or mutool (mupdf)")
+		}
+		results, err := ocrPDFPages(pdfPath, doc.NumPages, hostCfg.PicgrepBin, minConf, hostCfg.Debug, true)
+		if err != nil {
+			return err
+		}
+		var allSpans []ocr.Span
+		var pageTexts []string
+		pack := ""
+		for _, res := range results {
+			if res == nil {
+				continue
+			}
+			if pack == "" && res.Pack != "" {
+				pack = res.Pack
+			}
+			allSpans = append(allSpans, res.Spans...)
+			if res.Text != "" {
+				pageTexts = append(pageTexts, res.Text)
+			}
+		}
+		info.Properties["ocr_pages"] = fmt.Sprintf("%d/%d", len(results), doc.NumPages)
+		recordOCRProperties(info, "picgrep", pack, allSpans, strings.Join(pageTexts, "\n\n"))
+		return nil
+	})
+	if err != nil {
+		info.Properties["ocr_error"] = err.Error()
+	}
+}
+
+// RenderCatOverride implements plugin.CatOverridePlugin so --ocr --cat renders plain OCR text
+// for images and populates OCR text on scanned PDFs without coupling imageInspector or pdfInspector.
+func (p *ocrPlugin) RenderCatOverride(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
+	if !env.Cfg.OCR {
 		return false, nil
 	}
+	bin := resolvePicgrepBin(env.Host, env.Cfg)
 	minConf := resolveOCRMinConf(env.Host)
-	res, err := extractTargetOCR(t.DiskPath, t.Name, t.Data, resolvePicgrepBin(env.Host, env.Cfg), minConf, env.Cfg.Debug)
-	if err != nil {
-		return true, err
+
+	if _, ok := imageview.SniffFormat(t.Head); ok {
+		if env.Host != nil && !env.Host.IsEnabled("image") {
+			return false, nil
+		}
+		res, err := extractTargetOCR(t.DiskPath, t.Name, t.Data, bin, minConf, env.Cfg.Debug)
+		if err != nil {
+			return true, err
+		}
+		var out []byte
+		if res.Text != "" {
+			out = []byte(res.Text + "\n")
+		}
+		buf := buffer.FromBytes(t.Name, out)
+		defer buf.Close()
+		lineCfg := env.Cfg
+		if !lineCfg.Pane.Enabled {
+			lineCfg.LineNumbers = false
+		}
+		return true, EmitBuffer(w, buf, lang.Plain{}, lineCfg, env.Host)
 	}
-	var out []byte
-	if res.Text != "" {
-		out = []byte(res.Text + "\n")
+
+	if pdfview.Sniff(t.Head) {
+		if env.Host != nil && !env.Host.IsEnabled("pdf") {
+			return false, nil
+		}
+		if !ocr.Available(bin) || pdfview.VisualTool() == "" {
+			return false, nil
+		}
+		doc, allowVisual, err := parsePDFTarget(t, env)
+		if err != nil || doc == nil || hasPDFText(doc) || doc.NumPages <= 0 {
+			return false, nil
+		}
+		_ = withPDFDiskPath(t.DiskPath, t.Data, func(pdfPath string) error {
+			results, _ := ocrPDFPages(pdfPath, doc.NumPages, bin, minConf, env.Cfg.Debug, false)
+			if len(doc.Pages) < len(results) {
+				doc.Pages = make([]string, len(results))
+			}
+			for i, res := range results {
+				if res != nil && res.Text != "" {
+					doc.Pages[i] = res.Text
+				}
+			}
+			return nil
+		})
+		buf := buffer.FromBytes(t.Name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
+		defer buf.Close()
+		return true, EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
 	}
-	buf := buffer.FromBytes(t.Name, out)
-	defer buf.Close()
-	lineCfg := env.Cfg
-	if !lineCfg.Pane.Enabled {
-		lineCfg.LineNumbers = false
-	}
-	return true, EmitBuffer(w, buf, lang.Plain{}, lineCfg, env.Host)
+
+	return false, nil
 }
 
 func annotateOCRImage(img image.Image, res *ocr.Result) (image.Image, string, string, error) {
@@ -455,53 +500,26 @@ func ocrPDFPage(pdfPath string, page int, customBin string, minConf float64, deb
 	return res, nil
 }
 
-func enrichScannedPDFPages(pdfPath string, doc *pdfview.Document, env plugin.InspectEnv) {
-	if doc == nil || pdfPath == "" || env.Host == nil || !env.Host.IsEnabled("ocr") || !env.Cfg.OCR {
-		return
-	}
-	bin := resolvePicgrepBin(env.Host, env.Cfg)
-	if !ocr.Available(bin) || pdfview.VisualTool() == "" || doc.NumPages <= 0 {
-		return
-	}
-	hasAnyText := false
-	for _, pt := range doc.Pages {
-		if strings.TrimSpace(pt) != "" {
-			hasAnyText = true
-			break
-		}
-	}
-	if hasAnyText {
-		return
-	}
-	limit := min(doc.NumPages, maxOCRPDFPages)
-	if len(doc.Pages) < limit {
-		doc.Pages = make([]string, limit)
-	}
-	minConf := resolveOCRMinConf(env.Host)
-	for page := 1; page <= limit; page++ {
-		res, err := ocrPDFPage(pdfPath, page, bin, minConf, env.Cfg.Debug)
-		if err == nil && res.Text != "" {
-			doc.Pages[page-1] = res.Text
-		}
-	}
-}
-
 func renderScannedPDFOCRReport(pdfPath string, numPages int, customBin string, minConf float64, debug bool) ([]byte, error) {
-	limit := min(numPages, maxOCRPDFPages)
+	results, err := ocrPDFPages(pdfPath, numPages, customBin, minConf, debug, true)
+	if err != nil {
+		return nil, err
+	}
+	limit := len(results)
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "PDF OCR: %s — %d of %d page(s) via %s + picgrep\n\n",
 		filepath.Base(pdfPath), limit, numPages, pdfview.VisualTool())
-	for page := 1; page <= limit; page++ {
-		res, err := ocrPDFPage(pdfPath, page, customBin, minConf, debug)
-		if err != nil {
-			return nil, err
+	for i, res := range results {
+		page := i + 1
+		spanCount := 0
+		txt := ""
+		if res != nil {
+			spanCount = len(res.Spans)
+			txt = res.Text
 		}
-		if err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(&b, "── Page %d / %d (%d span(s)) ──────────────────────────────\n", page, numPages, len(res.Spans))
-		if res.Text != "" {
-			b.WriteString(res.Text)
+		fmt.Fprintf(&b, "── Page %d / %d (%d span(s)) ──────────────────────────────\n", page, numPages, spanCount)
+		if txt != "" {
+			b.WriteString(txt)
 			b.WriteByte('\n')
 		} else {
 			b.WriteString("(no readable text detected)\n")

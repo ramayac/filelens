@@ -113,6 +113,12 @@ type InspectorPlugin interface {
 	RenderCat(w io.Writer, t Target, env InspectEnv) (handled bool, err error)
 }
 
+// CatOverridePlugin is an optional hook for helper plugins (such as ocr) that
+// override --cat / --lines output for matching targets when requested by config/flags.
+type CatOverridePlugin interface {
+	RenderCatOverride(w io.Writer, t Target, env InspectEnv) (handled bool, err error)
+}
+
 // TransformPlugin is an optional hook for plugins that contribute key-toggled
 // (and optionally auto-applied) buffer view transformations in the pager.
 type TransformPlugin interface {
@@ -592,12 +598,30 @@ func (h *Host) InspectInteractive(tty *term.TTY, t Target, env InspectEnv) (Insp
 	return InspectResult{}, nil
 }
 
-// RenderCat dispatches t to the first enabled matching InspectorPlugin for --cat / --lines mode.
+// RenderCat dispatches t to enabled CatOverridePlugins first, then to the first enabled
+// matching InspectorPlugin in registration order for --cat / --lines mode.
 func (h *Host) RenderCat(w io.Writer, t Target, env InspectEnv) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
-	for _, s := range h.snapshots() {
+	snaps := h.snapshots()
+	for _, s := range snaps {
+		if !s.enabled {
+			continue
+		}
+		co, ok := s.plugin.(CatOverridePlugin)
+		if !ok {
+			continue
+		}
+		handled, err := co.RenderCatOverride(w, t, env)
+		if err != nil {
+			return true, err
+		}
+		if handled {
+			return true, nil
+		}
+	}
+	for _, s := range snaps {
 		if !s.enabled {
 			continue
 		}

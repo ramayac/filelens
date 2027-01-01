@@ -201,7 +201,13 @@ func openTargetReaderAt(t plugin.Target) (io.ReaderAt, int64, func(), error) {
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		return f, t.Size, func() { _ = f.Close() }, nil
+		sz := t.Size
+		if sz <= 0 {
+			if fi, serr := f.Stat(); serr == nil {
+				sz = fi.Size()
+			}
+		}
+		return f, sz, func() { _ = f.Close() }, nil
 	}
 	raw, _, _, err := buffer.ReadFileBounded(t.DiskPath, buffer.MaxNonRegularBytes)
 	if err != nil {
@@ -437,9 +443,6 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	if handled, err := renderImageOCRCat(w, t, env); handled {
-		return true, err
-	}
 	var opts meta.ExtractOptions
 	if env.Host != nil {
 		opts = env.Host.MetaExtractOptions()
@@ -464,7 +467,7 @@ func (*pdfInspector) Sniff(t plugin.Target) bool {
 	return pdfview.Sniff(t.Head)
 }
 
-func (*pdfInspector) parse(t plugin.Target, env plugin.InspectEnv) (*pdfview.Document, bool, error) {
+func parsePDFTarget(t plugin.Target, env plugin.InspectEnv) (*pdfview.Document, bool, error) {
 	r, sz, closeFn, err := openTargetReaderAt(t)
 	if err != nil {
 		return nil, false, err
@@ -480,14 +483,11 @@ func (*pdfInspector) parse(t plugin.Target, env plugin.InspectEnv) (*pdfview.Doc
 	if allowVisual && t.DiskPath != "" {
 		pdfview.EnrichFromPoppler(t.DiskPath, doc)
 	}
-	if t.DiskPath != "" {
-		enrichScannedPDFPages(t.DiskPath, doc, env)
-	}
 	return doc, allowVisual, nil
 }
 
-func (p *pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
-	doc, allowVisual, err := p.parse(t, env)
+func (*pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
+	doc, allowVisual, err := parsePDFTarget(t, env)
 	if err != nil {
 		return plugin.InspectResult{Handled: false}, nil
 	}
@@ -500,8 +500,8 @@ func (p *pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: doc}, nil
 }
 
-func (p *pdfInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	doc, allowVisual, err := p.parse(t, env)
+func (*pdfInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
+	doc, allowVisual, err := parsePDFTarget(t, env)
 	if err != nil {
 		return false, nil
 	}
