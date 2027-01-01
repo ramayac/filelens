@@ -11,12 +11,13 @@ import (
 )
 
 type drawerRow struct {
-	header   bool
-	label    string
-	pluginID string
-	title    string
-	enabled  bool
-	status   string
+	header     bool
+	label      string
+	pluginID   string
+	title      string
+	enabled    bool
+	status     string
+	configHint string
 }
 
 // buildDrawerRows constructs grouped display rows and selectable plugin row indices,
@@ -48,11 +49,12 @@ func buildDrawerRows(infos []PluginInfo) ([]drawerRow, []int) {
 		for _, info := range byGroup[g] {
 			selectable = append(selectable, len(rows))
 			rows = append(rows, drawerRow{
-				pluginID: info.ID,
-				title:    info.Title,
-				label:    fmt.Sprintf("%s (%s)", info.Title, info.ID),
-				enabled:  info.Enabled,
-				status:   info.Status,
+				pluginID:   info.ID,
+				title:      info.Title,
+				label:      fmt.Sprintf("%s (%s)", info.Title, info.ID),
+				enabled:    info.Enabled,
+				status:     info.Status,
+				configHint: info.ConfigHint,
 			})
 		}
 	}
@@ -161,6 +163,8 @@ func RenderDrawerFrame(scr *term.Screen, w, h int, rows []drawerRow, selectable 
 	footer := " Space:toggle & save  j/k:move  y:copy env  ?:help  P/Enter/Esc:close"
 	if statusMsg != "" {
 		footer = " " + statusMsg
+	} else if selRow >= 0 && selRow < len(rows) && rows[selRow].configHint != "" {
+		footer = " " + rows[selRow].configHint + " │ Space:toggle  y:env  ?:help  P:close"
 	}
 	term.WriteBar(dst, footer, w, theme.StatusBar, cfg.NoColor)
 	dst.WriteString(term.ClearEOL)
@@ -171,7 +175,7 @@ func RenderDrawerFrame(scr *term.Screen, w, h int, rows []drawerRow, selectable 
 			"Space            Enable / disable plugin & save config.json",
 			"g / G            First / last plugin",
 			"y                Copy FILELENS_PLUGINS=... override (OSC 52)",
-			"P / Enter / Esc  Close drawer and refresh current view",
+			"P / Enter / Esc  Close drawer and preserve current view",
 		}, "Press ?, Esc, or q to close", cfg.NoColor)
 	}
 	return scr.EndFrame()

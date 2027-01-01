@@ -79,6 +79,14 @@ func parseOCRMinConf(pcfg plugin.PluginConfig) (float64, error) {
 	return v, nil
 }
 
+func (*ocrPlugin) ConfigHint(pcfg plugin.PluginConfig) string {
+	v, err := parseOCRMinConf(pcfg)
+	if err != nil {
+		v = 0
+	}
+	return fmt.Sprintf("config.json: options.min_conf=%.2f (0.0-1.0)", v)
+}
+
 func (*ocrPlugin) ValidateConfig(pcfg plugin.PluginConfig) error {
 	_, err := parseOCRMinConf(pcfg)
 	return err

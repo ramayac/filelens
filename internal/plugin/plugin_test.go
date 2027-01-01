@@ -300,6 +300,22 @@ func TestRenderDrawerFrameAndListFormatters(t *testing.T) {
 	if !strings.Contains(colorFrame.String(), "custom status") {
 		t.Error("expected custom status in drawer footer")
 	}
+
+	// Verify ConfigHint surfaces active config.json options in drawer footer when statusMsg is empty.
+	optRows, optSel := buildDrawerRows([]PluginInfo{{
+		ID:         "ocr",
+		Title:      "Image & PDF OCR (picgrep)",
+		Group:      GroupHelpers,
+		Enabled:    true,
+		ConfigHint: "config.json: options.min_conf=0.50 (0.0-1.0)",
+	}})
+	var hintFrame bytes.Buffer
+	if err := RenderDrawerFrame(term.NewScreen(&hintFrame), 80, 20, optRows, optSel, 0, 0, "", "", false, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(hintFrame.String(), "options.min_conf=0.50") {
+		t.Errorf("expected ConfigHint in drawer footer, got:\n%s", hintFrame.String())
+	}
 }
 
 func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {

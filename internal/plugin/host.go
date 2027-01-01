@@ -42,6 +42,7 @@ type PluginInfo struct {
 	Enabled        bool   `json:"enabled"`
 	DefaultEnabled bool   `json:"default_enabled"`
 	Status         string `json:"status,omitempty"`
+	ConfigHint     string `json:"config_hint,omitempty"`
 }
 
 // Plugin is the minimal contract implemented by every FileLens plugin.
@@ -65,6 +66,12 @@ type ConfigValidator interface {
 // integrations like pdf_visual or ocr) to report live availability in the drawer.
 type StatusProvider interface {
 	Status() string
+}
+
+// ConfigHintProvider is an optional hook allowing a plugin to surface its tunable
+// config.json options or active settings in the 'P' Plugins drawer and --list-plugins.
+type ConfigHintProvider interface {
+	ConfigHint(pcfg PluginConfig) string
 }
 
 // Target describes a file on disk or an in-memory payload (e.g. archive entry or stdin)
@@ -246,10 +253,34 @@ func (h *Host) snapshots() []entrySnapshot {
 	return out
 }
 
-func snapshotInfo(p Plugin, enabled bool) PluginInfo {
+func formatPluginConfigSummary(pcfg PluginConfig) string {
+	var parts []string
+	if m := strings.TrimSpace(pcfg.Mode); m != "" {
+		parts = append(parts, "mode="+m)
+	}
+	if len(pcfg.Options) > 0 {
+		keys := make([]string, 0, len(pcfg.Options))
+		for k := range pcfg.Options {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			parts = append(parts, k+"="+strings.TrimSpace(string(pcfg.Options[k])))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func snapshotInfo(p Plugin, enabled bool, pcfg PluginConfig) PluginInfo {
 	st := ""
 	if sp, ok := p.(StatusProvider); ok {
 		st = sp.Status()
+	}
+	hint := ""
+	if hp, ok := p.(ConfigHintProvider); ok {
+		hint = hp.ConfigHint(pcfg)
+	} else {
+		hint = formatPluginConfigSummary(pcfg)
 	}
 	return PluginInfo{
 		ID:             p.ID(),
@@ -258,6 +289,7 @@ func snapshotInfo(p Plugin, enabled bool) PluginInfo {
 		Enabled:        enabled,
 		DefaultEnabled: p.DefaultEnabled(),
 		Status:         st,
+		ConfigHint:     hint,
 	}
 }
 
@@ -369,7 +401,7 @@ func (h *Host) Infos() []PluginInfo {
 	}
 	out := make([]PluginInfo, 0, len(snaps))
 	for _, s := range snaps {
-		out = append(out, snapshotInfo(s.plugin, s.enabled))
+		out = append(out, snapshotInfo(s.plugin, s.enabled, s.cfg))
 	}
 	return out
 }
@@ -575,8 +607,9 @@ func (h *Host) SetEnabled(id string, enabled bool, persistPath string) (PluginIn
 	val := enabled
 	h.mu.Lock()
 	e.cfg.Enabled = &val
+	pcfg := e.cfg
 	h.mu.Unlock()
-	return snapshotInfo(e.plugin, enabled), nil
+	return snapshotInfo(e.plugin, enabled, pcfg), nil
 }
 
 // Toggle flips plugin id's live state and optionally persists it to persistPath.

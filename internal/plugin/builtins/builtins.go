@@ -595,6 +595,18 @@ func newLangTransform(id, title string, l interface {
 	}
 }
 
+func (p *langTransformPlugin) ConfigHint(pcfg plugin.PluginConfig) string {
+	mode := strings.TrimSpace(pcfg.Mode)
+	if mode == "" {
+		if p.id == "csv_table" {
+			mode = "auto"
+		} else {
+			mode = "manual"
+		}
+	}
+	return fmt.Sprintf("config.json: mode=%s (auto|manual)", mode)
+}
+
 func (p *langTransformPlugin) ValidateConfig(pcfg plugin.PluginConfig) error {
 	switch strings.ToLower(strings.TrimSpace(pcfg.Mode)) {
 	case "", "auto", "manual":

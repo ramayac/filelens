@@ -934,7 +934,7 @@ func pagerHelpLines(p *Pager) []string {
 		"y                Copy focused link or file path (OSC 52)",
 		"Tab / Shift-Tab  Cycle visible links (Esc clears focus)",
 		"Enter            Open local link or copy URL (OSC 52)",
-		"Home / Ctrl-O    Back or open parent folder",
+		"Home / Ctrl-O / [ / ]  History back / forward or parent dir",
 	}
 	for _, sp := range p.transforms {
 		lines = append(lines, fmt.Sprintf("%c                Toggle %s", sp.Key, sp.Label))
