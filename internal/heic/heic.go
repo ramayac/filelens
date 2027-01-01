@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,7 +93,7 @@ func Parse(r io.ReaderAt, size int64) (*Info, error) {
 				break
 			}
 			u64 := binary.BigEndian.Uint64(hdr[8:16])
-			if u64 < 16 || u64 > uint64(size-offset) {
+			if u64 < 16 || u64 > math.MaxInt64 || int64(u64) > size-offset {
 				break
 			}
 			boxSize = int64(u64)
@@ -149,16 +150,19 @@ func parseMetaBox(data []byte, r io.ReaderAt, fileSize int64, info *Info) {
 		}
 	})
 
-	if exifItemID != 0 && len(ilocData) > 0 {
-		if ext, ok := findItemExtent(ilocData, exifItemID); ok && ext.length > 4 && ext.offset < uint64(fileSize) {
-			readLen := min(ext.length, uint64(maxExifBytes))
-			if ext.offset+readLen > uint64(fileSize) {
-				readLen = uint64(fileSize) - ext.offset
-			}
-			if readLen > 4 {
-				raw := make([]byte, readLen)
-				n, _ := r.ReadAt(raw, int64(ext.offset))
-				info.ExifData = extractTIFFPayload(raw[:n])
+	if exifItemID != 0 && len(ilocData) > 0 && fileSize > 0 {
+		if ext, ok := findItemExtent(ilocData, exifItemID); ok && ext.length > 4 && ext.offset <= math.MaxInt64 {
+			off := int64(ext.offset)
+			if off < fileSize {
+				readLen := min(fileSize-off, maxExifBytes)
+				if ext.length <= math.MaxInt64 && int64(ext.length) < readLen {
+					readLen = int64(ext.length)
+				}
+				if readLen > 4 {
+					raw := make([]byte, readLen)
+					n, _ := r.ReadAt(raw, off)
+					info.ExifData = extractTIFFPayload(raw[:n])
+				}
 			}
 		}
 	}
@@ -178,7 +182,7 @@ func walkBoxes(buf []byte, depth int, fn func(typ string, payload []byte)) {
 				break
 			}
 			u64 := binary.BigEndian.Uint64(buf[off+8 : off+16])
-			if u64 < 16 || u64 > uint64(len(buf)-off) {
+			if u64 < 16 || u64 > math.MaxInt || int(u64) > len(buf)-off {
 				break
 			}
 			sz = int(u64)
@@ -335,7 +339,7 @@ func findItemExtent(iloc []byte, targetID uint32) (ilocExtent, bool) {
 			if !ok {
 				return ilocExtent{}, false
 			}
-			if uint32(itemID) == targetID && e == 0 {
+			if itemID == uint64(targetID) && e == 0 {
 				return ilocExtent{offset: baseOff + extOff, length: extLen}, true
 			}
 		}
