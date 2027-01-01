@@ -22,7 +22,6 @@ const (
 	GroupInspectors = "Format Inspectors"
 	GroupTransforms = "Transforms & Views"
 	GroupHelpers    = "Media & External Tools"
-	GroupMetadata   = "Metadata Enrichers"
 )
 
 // PluginConfig holds common and plugin-specific settings under config.json "plugins.<id>".
@@ -98,11 +97,12 @@ type InspectEnv struct {
 
 // InspectResult carries the exit outcome of an interactive InspectorPlugin.
 type InspectResult struct {
-	Handled   bool
-	UsedPager bool
-	BrowseAct nav.BrowseAction
-	PagerRes  pager.Result
-	DocMeta   any // optional format handle (e.g. *epub.Book or *pdfview.Document) for ViewerActionPlugins
+	Handled     bool
+	UsedPager   bool
+	BrowseAct   nav.BrowseAction
+	PagerRes    pager.Result
+	DocMeta     any          // optional format handle (e.g. *epub.Book or *pdfview.Document)
+	ActionSpecs []ActionSpec // ViewerActions resolved for the pager session
 }
 
 // InspectorPlugin is an optional hook for plugins that own top-level file format

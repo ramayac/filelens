@@ -59,7 +59,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	finishBrowse := func(act nav.BrowseAction, keepTop int) bool {
 		if act == nav.BrowseOpenPlugins {
 			startLine = keepTop
-			_, _ = plugin.RunDrawer(tty, host, cfg)
+			_ = plugin.RunDrawer(tty, host, cfg)
 			return true
 		}
 		return applyBrowse(act) || popOrExit(curPath, keepTop)
@@ -89,7 +89,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				if dRes.Selected != "" {
 					prevPath = filepath.Join(dRes.Path, dRes.Selected)
 				}
-				_, _ = plugin.RunDrawer(tty, host, cfg)
+				_ = plugin.RunDrawer(tty, host, cfg)
 				continue
 			default:
 				return nil
@@ -142,7 +142,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return err
 		}
 		var pagerRes pager.Result
-		var docMeta any
+		var actionSpecs []plugin.ActionSpec
 		if iRes.Handled && !iRes.UsedPager {
 			if finishBrowse(iRes.BrowseAct, 0) {
 				continue
@@ -150,7 +150,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			return nil
 		} else if iRes.Handled && iRes.UsedPager {
 			pagerRes = iRes.PagerRes
-			docMeta = iRes.DocMeta
+			actionSpecs = iRes.ActionSpecs
 		} else {
 			// 2. Fallback: Text, Code, Gzip, or Binary (hex dump)
 			origBuf, err := buffer.OpenFile(curPath)
@@ -158,12 +158,13 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				return err
 			}
 			viewBuf, language := prepareTextOrHex(curPath, origBuf, reg)
-			res, _, err := builtins.RunPager(tty, viewBuf, language, curPath, nil, env)
+			res, specs, err := builtins.RunPager(tty, viewBuf, language, curPath, nil, env)
 			_ = origBuf.Close()
 			if err != nil {
 				return err
 			}
 			pagerRes = res
+			actionSpecs = specs
 		}
 
 		switch pagerRes.Action {
@@ -215,10 +216,10 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			handleBrowseAction(&curPath, &startLine, &anchor, nav.BrowseParentDir)
 		case pager.ActionOpenPlugins:
 			startLine = pagerRes.TopLine
-			_, _ = plugin.RunDrawer(tty, host, cfg)
+			_ = plugin.RunDrawer(tty, host, cfg)
 		case pager.ActionPluginKey:
 			startLine = pagerRes.TopLine
-			oc, err := runPagerPluginAction(tty, host, reg, curPath, curPath, docMeta, pagerRes.PluginKey, cfg, multiFile)
+			oc, err := runPagerPluginAction(tty, actionSpecs, pagerRes.PluginKey, cfg, multiFile)
 			if err != nil {
 				statusMsg = "plugin error: " + err.Error()
 			} else if oc.StatusMsg != "" {
@@ -235,18 +236,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	}
 }
 
-func runPagerPluginAction(tty *term.TTY, host *plugin.Host, reg *lang.Registry, name, diskPath string, docMeta any, key rune, cfg config.Config, multiFile bool) (plugin.ActionOutcome, error) {
-	if host == nil {
-		return plugin.ActionOutcome{}, nil
-	}
-	actions := host.ViewerActions(plugin.ViewerContext{
-		Kind:     plugin.ViewerPager,
-		Name:     name,
-		DiskPath: diskPath,
-		Meta:     docMeta,
-		Host:     host,
-		Reg:      reg,
-	})
+func runPagerPluginAction(tty *term.TTY, actions []plugin.ActionSpec, key rune, cfg config.Config, multiFile bool) (plugin.ActionOutcome, error) {
 	for _, as := range actions {
 		if as.Key == key && as.Run != nil {
 			return as.Run(tty, cfg, multiFile)
@@ -320,19 +310,19 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		}
 		if iRes.Handled && !iRes.UsedPager {
 			if iRes.BrowseAct == nav.BrowseOpenPlugins {
-				_, _ = plugin.RunDrawer(tty, host, cfgNested)
+				_ = plugin.RunDrawer(tty, host, cfgNested)
 				continue
 			}
 			return nil
 		}
 		var res pager.Result
-		var docMeta any
+		var actionSpecs []plugin.ActionSpec
 		if iRes.Handled && iRes.UsedPager {
 			res = iRes.PagerRes
-			docMeta = iRes.DocMeta
+			actionSpecs = iRes.ActionSpecs
 		} else {
 			buf, language := prepareTextOrHex(name, buffer.FromBytes(name, data), reg)
-			res, _, err = builtins.RunPager(tty, buf, language, "", nil, env)
+			res, actionSpecs, err = builtins.RunPager(tty, buf, language, "", nil, env)
 			if err != nil {
 				return err
 			}
@@ -340,13 +330,13 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		switch res.Action {
 		case pager.ActionOpenPlugins:
 			topLine = res.TopLine
-			_, _ = plugin.RunDrawer(tty, host, cfgNested)
+			_ = plugin.RunDrawer(tty, host, cfgNested)
 			continue
 		case pager.ActionPluginKey:
 			topLine = res.TopLine
-			oc, _ := runPagerPluginAction(tty, host, reg, name, "", docMeta, res.PluginKey, cfgNested, false)
+			oc, _ := runPagerPluginAction(tty, actionSpecs, res.PluginKey, cfgNested, false)
 			if oc.ExitViewer && oc.BrowseAct == nav.BrowseOpenPlugins {
-				_, _ = plugin.RunDrawer(tty, host, cfgNested)
+				_ = plugin.RunDrawer(tty, host, cfgNested)
 			}
 			continue
 		}

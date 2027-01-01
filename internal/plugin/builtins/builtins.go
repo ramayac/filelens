@@ -149,7 +149,7 @@ func RunPager(tty *term.TTY, buf *buffer.Buffer, language lang.Language, diskPat
 	return res, actionSpecs, err
 }
 
-func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg config.Config, multiFile bool) []imageview.ExtraKey {
+func buildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg config.Config, multiFile bool) []imageview.ExtraKey {
 	if host == nil {
 		return nil
 	}
@@ -271,11 +271,11 @@ func (p *epubInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env p
 	if env.Reg != nil {
 		language = env.Reg.Detect("book.md", nil)
 	}
-	res, _, err := RunPager(tty, buf, language, t.DiskPath, book, pEnv)
+	res, specs, err := RunPager(tty, buf, language, t.DiskPath, book, pEnv)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
-	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: book}, nil
+	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: book, ActionSpecs: specs}, nil
 }
 
 func (p *epubInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
@@ -431,7 +431,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 			return plugin.InspectResult{}, fmt.Errorf("%s: image exceeds %d MiB safety limit", t.Name, buffer.MaxNonRegularBytes/(1024*1024))
 		}
 	}
-	extras := BuildViewerExtraKeys(env.Host, plugin.ViewerContext{
+	extras := buildViewerExtraKeys(env.Host, plugin.ViewerContext{
 		Kind:     plugin.ViewerImage,
 		Name:     t.Name,
 		DiskPath: t.DiskPath,
@@ -489,11 +489,11 @@ func (*pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plug
 	}
 	buf := buffer.FromBytes(t.Name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
 	defer buf.Close()
-	res, _, err := RunPager(tty, buf, lang.Plain{}, t.DiskPath, doc, env)
+	res, specs, err := RunPager(tty, buf, lang.Plain{}, t.DiskPath, doc, env)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
-	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: doc}, nil
+	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: doc, ActionSpecs: specs}, nil
 }
 
 func emitPDFCat(w io.Writer, name string, doc *pdfview.Document, allowVisual bool, env plugin.InspectEnv) error {
@@ -547,11 +547,11 @@ func (p *torrentInspector) InspectInteractive(tty *term.TTY, t plugin.Target, en
 	}
 	buf := buffer.FromBytes(t.Name+" [torrent]", torrent.RenderSummary(ti))
 	defer buf.Close()
-	res, _, err := RunPager(tty, buf, lang.Plain{}, t.DiskPath, nil, env)
+	res, specs, err := RunPager(tty, buf, lang.Plain{}, t.DiskPath, nil, env)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
-	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res}, nil
+	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, ActionSpecs: specs}, nil
 }
 
 func (p *torrentInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
@@ -651,7 +651,7 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 			coverTitle := filepath.Base(targetPath) + " [cover]"
 			for {
 				metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
-				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+				extras := buildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
 					Kind: plugin.ViewerImage,
 					Name: coverTitle,
 					Data: book.CoverData,
@@ -660,7 +660,7 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 				}, covCfg, false)
 				act, _ := imageview.Run(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
 				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
-					_, _ = plugin.RunDrawer(tty, vctx.Host, covCfg)
+					_ = plugin.RunDrawer(tty, vctx.Host, covCfg)
 					if vctx.Host.IsEnabled("epub_cover") {
 						continue
 					}
@@ -708,7 +708,7 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 			}
 			curPage := 1
 			for {
-				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+				extras := buildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
 					Kind:       plugin.ViewerPDFVisual,
 					Name:       pdfPath,
 					DiskPath:   pdfPath,
@@ -724,7 +724,7 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					}, nil
 				}
 				if vAct == nav.BrowseOpenPlugins && vctx.Host != nil {
-					_, _ = plugin.RunDrawer(tty, vctx.Host, cfg)
+					_ = plugin.RunDrawer(tty, vctx.Host, cfg)
 					if vctx.Host.IsEnabled("pdf_visual") {
 						continue
 					}

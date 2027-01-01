@@ -120,11 +120,6 @@ func ParseReaderAt(name string, r io.ReaderAt, size int64, extractText bool) (do
 	return doc, nil
 }
 
-// RenderText formats a parsed PDF into readable text pages for the pager and --cat mode.
-func RenderText(doc *Document) []byte {
-	return RenderTextWithOptions(doc, true)
-}
-
 // RenderTextWithOptions formats a parsed PDF into readable text pages, suppressing
 // visual helper hints when allowVisual is false (e.g. pdf_visual plugin disabled).
 func RenderTextWithOptions(doc *Document, allowVisual bool) []byte {

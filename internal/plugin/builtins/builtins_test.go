@@ -106,7 +106,7 @@ type customEnricherPlugin struct{}
 
 func (*customEnricherPlugin) ID() string           { return "test_enricher" }
 func (*customEnricherPlugin) Title() string        { return "Test Enricher" }
-func (*customEnricherPlugin) Group() string        { return plugin.GroupMetadata }
+func (*customEnricherPlugin) Group() string        { return plugin.GroupHelpers }
 func (*customEnricherPlugin) DefaultEnabled() bool { return true }
 func (*customEnricherPlugin) OnEnable() error      { return nil }
 func (*customEnricherPlugin) OnDisable()           {}
@@ -348,9 +348,9 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 	if _, err := epActs[0].Run(newQuitTTY(), cfg, false); err != nil {
 		t.Fatalf("epub_cover Run failed: %v", err)
 	}
-	eks := BuildViewerExtraKeys(host, plugin.ViewerContext{Kind: plugin.ViewerPager, Name: "book.epub", Meta: epRes.DocMeta, Host: host, Reg: reg}, cfg, false)
+	eks := buildViewerExtraKeys(host, plugin.ViewerContext{Kind: plugin.ViewerPager, Name: "book.epub", Meta: epRes.DocMeta, Host: host, Reg: reg}, cfg, false)
 	if len(eks) != 1 || eks[0].Key != 'v' {
-		t.Fatalf("expected 1 ExtraKey from BuildViewerExtraKeys, got %+v", eks)
+		t.Fatalf("expected 1 ExtraKey from buildViewerExtraKeys, got %+v", eks)
 	}
 	if _, _, _, err := eks[0].OnPress(newQuitTTY()); err != nil {
 		t.Fatalf("ExtraKey OnPress failed: %v", err)

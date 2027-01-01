@@ -59,7 +59,7 @@ func TestSniffParseAndRenderPDF(t *testing.T) {
 	if doc.Tags["Title"] != "FileLens Manual" || doc.Tags["Author"] != "Rodrigo" {
 		t.Errorf("unexpected PDF tags: %+v", doc.Tags)
 	}
-	rendered := string(RenderText(doc))
+	rendered := string(RenderTextWithOptions(doc, true))
 	if !strings.Contains(rendered, "Hello from FileLens PDF!") || !strings.Contains(rendered, "Page 1 / 1") {
 		t.Errorf("unexpected rendered PDF text:\n%s", rendered)
 	}

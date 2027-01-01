@@ -179,10 +179,9 @@ func RenderDrawerFrame(scr *term.Screen, w, h int, rows []drawerRow, selectable 
 
 // RunDrawer opens the interactive 'P' Plugins & Mods drawer over tty, allowing live
 // plugin toggling with atomic persistence to host.ConfigPath() (~/.config/filelens/config.json).
-// Returns changed=true if at least one plugin state changed during the drawer session.
-func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err error) {
+func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) error {
 	if host == nil {
-		return false, nil
+		return nil
 	}
 	cfgPath := host.ConfigPath()
 	scr := term.NewScreen(tty.Out())
@@ -244,7 +243,7 @@ func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err 
 	}
 
 	if err := render(); err != nil {
-		return false, err
+		return err
 	}
 
 	keyCh := tty.Keys()
@@ -253,27 +252,27 @@ func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err 
 		select {
 		case <-resizeCh:
 			if err := render(); err != nil {
-				return changed, err
+				return err
 			}
 		case ev, ok := <-keyCh:
 			if !ok {
-				return changed, nil
+				return nil
 			}
 			statusMsg = ""
 			if showHelp {
 				if ev.Kind == term.KeyCtrlC {
-					return changed, nil
+					return nil
 				}
 				showHelp = false
 				if err := render(); err != nil {
-					return changed, err
+					return err
 				}
 				continue
 			}
 
 			switch ev.Kind {
 			case term.KeyCtrlC, term.KeyEsc, term.KeyEnter:
-				return changed, nil
+				return nil
 			case term.KeyUp, term.KeyMouseWheelUp:
 				if selPos > 0 {
 					selPos--
@@ -289,7 +288,7 @@ func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err 
 			case term.KeyRune:
 				switch ev.Rune {
 				case 'P', 'q':
-					return changed, nil
+					return nil
 				case '?':
 					showHelp = true
 				case 'j':
@@ -317,7 +316,6 @@ func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err 
 						if err != nil {
 							statusMsg = "error: " + err.Error()
 						} else {
-							changed = true
 							syncRows(id)
 							stateWord := "disabled"
 							if info.Enabled {
@@ -333,7 +331,7 @@ func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err 
 				}
 			}
 			if err := render(); err != nil {
-				return changed, err
+				return err
 			}
 		}
 	}

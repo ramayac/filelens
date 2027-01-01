@@ -329,9 +329,8 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 		term.KeyEvent{Kind: term.KeyRune, Rune: ' '},
 		term.KeyEvent{Kind: term.KeyRune, Rune: 'P'},
 	)
-	changed, err := RunDrawer(tty, h, config.Default())
-	if err != nil || !changed {
-		t.Fatalf("expected changed=true err=nil from RunDrawer, got changed=%v err=%v", changed, err)
+	if err := RunDrawer(tty, h, config.Default()); err != nil {
+		t.Fatalf("expected err=nil from RunDrawer, got %v", err)
 	}
 	if h.IsEnabled("alpha") {
 		t.Error("expected alpha toggled off via Space in RunDrawer")
