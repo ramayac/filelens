@@ -296,12 +296,20 @@ func RenderCat(w io.Writer, dir string, entries []Entry, truncated, noColor bool
 }
 
 // RunDir runs a strictly read-only interactive directory browser starting in dir.
+// When rootDir is non-empty and curDir is strictly deeper than rootDir, 'q'/Esc
+// steps back to the parent folder instead of quitting the application.
 // When selectName is not empty, the cursor starts on the entry with that name.
 // metaFn is an optional callback used by the 'i' quick metadata spot popup.
-func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn func(path string) []string) (DirResult, error) {
+func RunDir(tty *term.TTY, dir, rootDir, selectName string, cfg config.Config, metaFn func(path string) []string) (DirResult, error) {
 	curDir, err := filepath.Abs(dir)
 	if err != nil {
 		return DirResult{}, err
+	}
+	absRoot := ""
+	if rootDir != "" {
+		if r, rerr := filepath.Abs(rootDir); rerr == nil {
+			absRoot = filepath.Clean(r)
+		}
 	}
 	theme := lang.GetTheme(cfg.Theme)
 	iconMode := term.ResolveIconMode(cfg.Icons, cfg.NoColor)
@@ -431,7 +439,11 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 			}
 		}
 
-		footer := " ?:help  Enter/→:open  Home/u/←:parent  i:info  y:copy  /:filter  s:sort  .:hidden  q:quit"
+		qLabel := "q:quit"
+		if isDescendantDir(curDir, absRoot) {
+			qLabel = "q:back"
+		}
+		footer := " ?:help  Enter/→:open  Home/u/←:parent  i:info  y:copy  /:filter  s:sort  .:hidden  " + qLabel
 		if ls.Filtering {
 			footer = "/" + ls.Filter + "_"
 		} else if ls.StatusMsg != "" {
@@ -608,8 +620,14 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		}
 
 		switch ev.Kind {
-		case term.KeyCtrlC, term.KeyEsc:
+		case term.KeyCtrlC:
 			return DirResult{Action: DirQuit}, nil
+		case term.KeyEsc:
+			if isDescendantDir(curDir, absRoot) {
+				goParent()
+			} else {
+				return DirResult{Action: DirQuit}, nil
+			}
 		case term.KeyLeft, term.KeyBackspace, term.KeyHome:
 			goParent()
 		case term.KeyRight, term.KeyEnter:
@@ -619,7 +637,11 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 		case term.KeyRune:
 			switch ev.Rune {
 			case 'q':
-				return DirResult{Action: DirQuit}, nil
+				if isDescendantDir(curDir, absRoot) {
+					goParent()
+				} else {
+					return DirResult{Action: DirQuit}, nil
+				}
 			case 'y':
 				if ls.Selected >= 0 && ls.Selected < len(view) {
 					e := view[ls.Selected]
@@ -675,6 +697,17 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 // formatModePOSIX formats an os.FileMode as a fixed 10-character POSIX ls -l
 // permission string (e.g. "drwxrwxr-t", "lrwxrwxrwx") so sticky/setuid/setgid
 // bits never shift columns in the directory browser.
+func isDescendantDir(dir, root string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(dir))
+	if err != nil || rel == "." || rel == "" {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func formatModePOSIX(m os.FileMode) string {
 	var buf [10]byte
 	switch {

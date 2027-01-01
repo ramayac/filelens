@@ -27,6 +27,10 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	anchor := ""
 	statusMsg := ""
 	multiFile := len(files) > 1
+	dirRoot := ""
+	if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
+		dirRoot, _ = filepath.Abs(curPath)
+	}
 
 	popOrExit := func(cur string, line int) bool {
 		if prev, ok := history.Back(nav.Frame{Path: cur, TopLine: line}); ok {
@@ -74,7 +78,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		// 0. Directory target -> read-only directory browser (auto-enables Browse Mode)
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
-			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, func(p string) []string {
+			dRes, err := fsnav.RunDir(tty, curPath, dirRoot, dirCursorName(curPath, lastPath), cfg, func(p string) []string {
 				return builtins.ExtractMetaLines(p, nil, reg, host)
 			})
 			if err != nil {
@@ -82,6 +86,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			}
 			switch dRes.Action {
 			case fsnav.DirOpenFile:
+				history.Push(nav.Frame{Path: filepath.Dir(dRes.Path)})
 				curPath, startLine, anchor = dRes.Path, 0, ""
 				continue
 			case fsnav.DirOpenPlugins:
@@ -231,6 +236,9 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				}
 			}
 		default:
+			if popOrExit(curPath, pagerRes.TopLine) {
+				continue
+			}
 			return nil
 		}
 	}

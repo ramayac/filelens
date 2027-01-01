@@ -559,7 +559,10 @@ func TestE2EArchiveBrowseSiblingsAndHome(t *testing.T) {
 	s.send("\x1b[H")
 	s.waitFor("c.zip", 2*time.Second)
 
-	// Quit cleanly from directory view
+	// First 'q' steps back from son/ to root dir; second 'q' quits cleanly
+	s.reset()
+	s.send("q")
+	s.waitFor("son/", 2*time.Second)
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }
@@ -628,13 +631,15 @@ func TestE2EHelpOverlaySpotPopupAndYank(t *testing.T) {
 	s.send("y")
 	s.waitFor("copied path: sample.go", 2*time.Second)
 
-	// 4. Open sample.go, open Pager Help with '?', close with Esc, then quit
+	// 4. Open sample.go, open Pager Help with '?', close with Esc, 'q' returns to folder, second 'q' quits
 	s.send("\r")
 	s.waitFor("package main", 2*time.Second)
 	s.send("?")
 	s.waitFor("Pager Help", 2*time.Second)
 	s.send("\x1b")
 	time.Sleep(50 * time.Millisecond)
+	s.send("q")
+	s.waitFor("DIR:", 2*time.Second)
 	s.send("q")
 	s.waitExit(2 * time.Second)
 }
@@ -936,5 +941,72 @@ EOF
 		sp.waitFor("[Page 2/2]", 3*time.Second)
 		sp.send("q")
 		sp.waitExit(2 * time.Second)
+	}
+}
+
+func TestE2ENestedQBackNavigation(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(sub, "note.txt")
+	if err := os.WriteFile(note, []byte("DEEP_NOTE_CONTENT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Nested folder -> file -> 'q' backs out one level at a time until root exits
+	s := startPTY(t, "--no-color", dir)
+	s.waitFor("deep/", 2*time.Second)
+	s.send("\r")
+	s.waitFor("note.txt", 2*time.Second)
+	s.send("\r")
+	s.waitFor("DEEP_NOTE_CONTENT", 2*time.Second)
+
+	// First 'q' exits the file back to deep/
+	s.reset()
+	s.send("q")
+	s.waitFor("note.txt", 2*time.Second)
+	// Second 'q' exits deep/ back to root dir
+	s.reset()
+	s.send("q")
+	s.waitFor("deep/", 2*time.Second)
+	// Third 'q' exits filelens
+	s.send("q")
+	s.waitExit(2 * time.Second)
+
+	// 2. Opening a file directly: single 'q' exits immediately
+	s2 := startPTY(t, "--no-color", note)
+	s2.waitFor("DEEP_NOTE_CONTENT", 2*time.Second)
+	s2.send("q")
+	s2.waitExit(2 * time.Second)
+}
+
+func TestE2EFolderGraphJSON(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Demo\nLine 2\nLine 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "app.go"), []byte("package sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := exec.Command(bin, "--graph", "--depth", "2", "--peek", "2", "-m", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fl --graph failed: %v\n%s", err, out)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("invalid graph JSON: %v\n%s", err, out)
+	}
+	sOut := string(out)
+	for _, want := range []string{`"schema_version": 1`, `"README.md"`, `"app.go"`, `"Markdown"`, `"# Demo\nLine 2\n"`, `"peek_truncated": true`} {
+		if !strings.Contains(sOut, want) {
+			t.Errorf("graph JSON missing %s:\n%s", want, sOut)
+		}
 	}
 }
