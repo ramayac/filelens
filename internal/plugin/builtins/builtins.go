@@ -177,24 +177,16 @@ func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 	return out
 }
 
-func extractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
-	opts := MetaOptionsForHost(host)
+// ExtractMetaLines formats unified metadata summary lines honoring enabled plugins and enrichers.
+func ExtractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
+	var opts meta.ExtractOptions
+	if host != nil {
+		opts = host.MetaExtractOptions()
+	}
 	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
 		return meta.FormatLines(mi)
 	}
 	return nil
-}
-
-// MetaOptionsForHost builds meta.ExtractOptions including host-aware enrichers (such as --ocr).
-func MetaOptionsForHost(host *plugin.Host) meta.ExtractOptions {
-	if host == nil {
-		return meta.ExtractOptions{}
-	}
-	opts := host.MetaExtractOptions()
-	opts.Enrichers = append(opts.Enrichers, func(path string, head []byte, info *meta.Info) {
-		enrichMetaWithOCR(host, path, head, info)
-	})
-	return opts
 }
 
 func openTargetReaderAt(t plugin.Target) (io.ReaderAt, int64, func(), error) {
@@ -437,7 +429,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 		Host:     env.Host,
 		Reg:      env.Reg,
 	}, env.Cfg, env.MultiFile)
-	act, err := imageview.RunWithExtras(tty, t.Name, raw, extractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
+	act, err := imageview.RunWithExtras(tty, t.Name, raw, ExtractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
@@ -448,7 +440,10 @@ func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.Inspec
 	if handled, err := renderImageOCRCat(w, t, env); handled {
 		return true, err
 	}
-	opts := MetaOptionsForHost(env.Host)
+	var opts meta.ExtractOptions
+	if env.Host != nil {
+		opts = env.Host.MetaExtractOptions()
+	}
 	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
 	if err != nil {
 		return false, nil
@@ -653,7 +648,7 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 		Run: func(tty *term.TTY, cfg config.Config, _ bool) (plugin.ActionOutcome, error) {
 			covCfg := cfg
 			covCfg.Browse = false
-			metaLines := extractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
+			metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
 			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
 				Kind: plugin.ViewerImage,
 				Name: filepath.Base(targetPath) + " [cover]",

@@ -119,7 +119,12 @@ func run(args []string) int {
 		cfg.Files = []string{"."}
 	}
 
-	// 3. Interactive TTY mode
+	// 3. Interactive TTY mode (--ocr applies only to --cat and -m/--meta modes;
+	// interactive viewers expose on-demand 'o' and 'b' shortcuts without startup stalls).
+	if cfg.OCR {
+		cfg.OCR = false
+		host.SetConfig(cfg)
+	}
 	tty, err := term.OpenTTY(cfg.Mouse)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
@@ -167,7 +172,7 @@ func run(args []string) int {
 }
 
 func runMetaMode(cfg config.Config, reg *lang.Registry, host *plugin.Host) int {
-	opts := builtins.MetaOptionsForHost(host)
+	opts := host.MetaExtractOptions()
 	var infos []*meta.Info
 	if len(cfg.Files) == 0 {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))

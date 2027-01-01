@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/png"
@@ -18,6 +19,7 @@ import (
 	"github.com/ramayac/filelens/internal/lang/all"
 	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/nav"
+	pdfview "github.com/ramayac/filelens/internal/pdf"
 	"github.com/ramayac/filelens/internal/plugin"
 	"github.com/ramayac/filelens/internal/term"
 )
@@ -74,6 +76,32 @@ func buildPNGWithTextChunk(t *testing.T, key, val string) []byte {
 	return out.Bytes()
 }
 
+func buildSimplePDFWithText(text string) []byte {
+	var buf bytes.Buffer
+	var offsets []int
+	buf.WriteString("%PDF-1.4\n")
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	stream := ""
+	if text != "" {
+		stream = fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+	}
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	writeObj(4, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	writeObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+	return buf.Bytes()
+}
+
 type customEnricherPlugin struct{}
 
 func (*customEnricherPlugin) ID() string           { return "test_enricher" }
@@ -82,7 +110,7 @@ func (*customEnricherPlugin) Group() string        { return plugin.GroupMetadata
 func (*customEnricherPlugin) DefaultEnabled() bool { return true }
 func (*customEnricherPlugin) OnEnable() error      { return nil }
 func (*customEnricherPlugin) OnDisable()           {}
-func (*customEnricherPlugin) EnrichMeta(_ string, _ []byte, info *meta.Info) {
+func (*customEnricherPlugin) EnrichMeta(_ meta.EnrichTarget, info *meta.Info) {
 	info.Properties["custom_plugin_tag"] = "active"
 }
 
@@ -371,10 +399,28 @@ EOF
 		t.Fatalf("image --ocr RenderCat failed: ok=%v err=%v out=%q", ok, err, catOut.String())
 	}
 
-	// 2. -m --ocr enriches metadata
-	info, err := meta.ExtractWithOptions(imgPath, nil, reg, MetaOptionsForHost(host))
+	// 2. -m --ocr enriches metadata via host.MetaExtractOptions() on disk AND in-memory archive entries
+	info, err := meta.ExtractWithOptions(imgPath, nil, reg, host.MetaExtractOptions())
 	if err != nil || info.Properties["ocr_text"] != "Hello OCR" || info.Properties["ocr_pack"] != "ocr/rapid" {
-		t.Fatalf("MetaOptionsForHost --ocr failed: info=%+v err=%v", info, err)
+		t.Fatalf("host.MetaExtractOptions --ocr failed on disk image: info=%+v err=%v", info, err)
+	}
+	memInfo, err := meta.ExtractWithOptions("nested/archive-entry.png", pngBytes, reg, host.MetaExtractOptions())
+	if err != nil || memInfo.Properties["ocr_text"] != "Hello OCR" || memInfo.Properties["ocr_error"] != "" {
+		t.Fatalf("host.MetaExtractOptions --ocr failed on in-memory archive entry: info=%+v err=%v", memInfo, err)
+	}
+
+	// 2b. -m --ocr on PDFs: skips OCR when native text exists; enriches scanned textless PDFs
+	textPDF := buildSimplePDFWithText("Native PDF Text")
+	textPDFInfo, err := meta.ExtractWithOptions("native.pdf", textPDF, reg, host.MetaExtractOptions())
+	if err != nil || textPDFInfo.Properties["ocr_text"] != "" {
+		t.Fatalf("expected native-text PDF not to run OCR, got info=%+v err=%v", textPDFInfo, err)
+	}
+	if pdfview.VisualTool() != "" {
+		scannedPDF := buildSimplePDFWithText("")
+		scannedInfo, err := meta.ExtractWithOptions("scanned.pdf", scannedPDF, reg, host.MetaExtractOptions())
+		if err != nil || scannedInfo.Properties["ocr_text"] != "Hello OCR" || scannedInfo.Properties["ocr_pages"] != "1/1" {
+			t.Fatalf("expected scanned PDF -m --ocr enrichment, got info=%+v err=%v", scannedInfo, err)
+		}
 	}
 
 	// 3. ViewerActions on ViewerImage ('o' pager + 'b' ToggleOverlay)

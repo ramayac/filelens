@@ -10,7 +10,6 @@ import (
 	"github.com/ramayac/filelens/internal/fsnav"
 	"github.com/ramayac/filelens/internal/hex"
 	"github.com/ramayac/filelens/internal/lang"
-	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/nav"
 	"github.com/ramayac/filelens/internal/pager"
 	"github.com/ramayac/filelens/internal/plugin"
@@ -76,7 +75,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 		if fi, err := os.Stat(curPath); err == nil && fi.IsDir() {
 			cfg.Browse = true
 			dRes, err := fsnav.RunDir(tty, curPath, dirCursorName(curPath, lastPath), cfg, func(p string) []string {
-				return extractMetaLines(p, nil, reg, host)
+				return builtins.ExtractMetaLines(p, nil, reg, host)
 			})
 			if err != nil {
 				return err
@@ -254,14 +253,6 @@ func runPagerPluginAction(tty *term.TTY, host *plugin.Host, reg *lang.Registry, 
 		}
 	}
 	return plugin.ActionOutcome{}, nil
-}
-
-func extractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
-	opts := builtins.MetaOptionsForHost(host)
-	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
-		return meta.FormatLines(mi)
-	}
-	return nil
 }
 
 func handleBrowseAction(curPath *string, startLine *int, anchor *string, act nav.BrowseAction) bool {

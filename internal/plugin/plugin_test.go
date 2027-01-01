@@ -50,7 +50,7 @@ func (p *stubPlugin) ValidateConfig(pc PluginConfig) error {
 	}
 	return nil
 }
-func (p *stubPlugin) EnrichMeta(_ string, _ []byte, info *meta.Info) {
+func (p *stubPlugin) EnrichMeta(_ meta.EnrichTarget, info *meta.Info) {
 	info.Properties["enriched_by_"+p.id] = "yes"
 }
 
@@ -343,7 +343,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 	opts := h.MetaExtractOptions()
 	info := &meta.Info{Properties: make(map[string]string)}
 	for _, fn := range opts.Enrichers {
-		fn("x.txt", nil, info)
+		fn(meta.EnrichTarget{Name: "x.txt"}, info)
 	}
 	if info.Properties["enriched_by_alpha"] != "" || info.Properties["enriched_by_beta"] != "yes" {
 		t.Errorf("unexpected enricher properties: %+v", info.Properties)
