@@ -660,7 +660,7 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 				}, covCfg, false)
 				act, _ := imageview.RunWithExtras(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
 				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
-					_, _ = plugin.RunDrawer(tty, vctx.Host, vctx.Host.ConfigPath(), covCfg)
+					_, _ = plugin.RunDrawer(tty, vctx.Host, covCfg)
 					if vctx.Host.IsEnabled("epub_cover") {
 						continue
 					}
@@ -724,7 +724,7 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					}, nil
 				}
 				if vAct == nav.BrowseOpenPlugins && vctx.Host != nil {
-					_, _ = plugin.RunDrawer(tty, vctx.Host, vctx.Host.ConfigPath(), cfg)
+					_, _ = plugin.RunDrawer(tty, vctx.Host, cfg)
 					if vctx.Host.IsEnabled("pdf_visual") {
 						continue
 					}

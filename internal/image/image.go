@@ -258,7 +258,7 @@ type ViewerSpec struct {
 	PrepareFrame   func() error
 	BaseImage      func() (img image.Image, kittyB64 string)
 	OnOverlayShown func()
-	RenderBody     func(dst *bytes.Buffer, dispImg image.Image, dispKittyB64, overlayBadge string, proto Protocol, w, h, bodyH int, scale ScaleMode) string
+	RenderBody     func(dst *bytes.Buffer, dispImg image.Image, dispKittyB64, overlayBadge, extraHints string, proto Protocol, w, h, bodyH int, scale ScaleMode) string
 	OnKey          func(ev term.KeyEvent, scale *ScaleMode) (act nav.BrowseAction, exit bool)
 }
 
@@ -271,6 +271,23 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 	showHelp := false
 	statusMsg := ""
 	scaleMode := ModeFit
+
+	helpLines := make([]string, 0, len(spec.HelpLines)+len(spec.ExtraKeys)+3)
+	helpLines = append(helpLines, spec.HelpLines...)
+	var extraHints string
+	for _, ek := range spec.ExtraKeys {
+		if ek.HelpLine != "" {
+			helpLines = append(helpLines, ek.HelpLine)
+		}
+		if ek.Hint != "" {
+			extraHints += "  " + ek.Hint
+		}
+	}
+	if spec.MultiFile {
+		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
+	}
+	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
+	helpLines = append(helpLines, "q / Esc          Quit")
 
 	var overlayBase image.Image
 	var overlayImg image.Image
@@ -316,7 +333,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 		if showOverlay && overlayImg != nil {
 			dispImg = overlayImg
 			dispB64 = overlayKittyB64
-			activeBadge = overlayBadge
+			if overlayBadge != "" {
+				activeBadge = " [" + overlayBadge + "]"
+			}
 		}
 
 		w, h := tty.Size()
@@ -335,7 +354,7 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 			}
 			defaultStatus = " " + filepath.Base(spec.Path)
 		} else {
-			defaultStatus = spec.RenderBody(dst, dispImg, dispB64, activeBadge, proto, w, h, bodyH, scaleMode)
+			defaultStatus = spec.RenderBody(dst, dispImg, dispB64, activeBadge, extraHints, proto, w, h, bodyH, scaleMode)
 		}
 
 		status := defaultStatus
@@ -344,7 +363,7 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 		}
 		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
-			term.RenderOverlay(dst, w, h, spec.HelpTitle, spec.HelpLines, "Press ?, Esc, or q to close", cfg.NoColor)
+			term.RenderOverlay(dst, w, h, spec.HelpTitle, helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -472,36 +491,17 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 	zoom := 1.0
 	b := img.Bounds()
 
-	helpLines := []string{
-		"z                Cycle scale mode (fit, wide, orig)",
-		"+ / -            Zoom in / out (half-block mode)",
-		"m / i            Toggle EXIF and image metadata",
-		"y                Copy file path (OSC 52)",
-		"← / →            Prev / next sibling (Browse Mode)",
-		"Home / u         Parent folder (Browse Mode)",
-	}
-	for _, ek := range extraKeys {
-		if ek.HelpLine != "" {
-			helpLines = append(helpLines, ek.HelpLine)
-		}
-	}
-	if multiFile {
-		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
-	}
-	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
-	helpLines = append(helpLines, "q / Esc          Quit")
-
-	var extraHints string
-	for _, ek := range extraKeys {
-		if ek.Hint != "" {
-			extraHints += "  " + ek.Hint
-		}
-	}
-
 	return RunViewer(tty, cfg, ViewerSpec{
-		Path:       name,
-		HelpTitle:  "Image Viewer Help",
-		HelpLines:  helpLines,
+		Path:      name,
+		HelpTitle: "Image Viewer Help",
+		HelpLines: []string{
+			"z                Cycle scale mode (fit, wide, orig)",
+			"+ / -            Zoom in / out (half-block mode)",
+			"m / i            Toggle EXIF and image metadata",
+			"y                Copy file path (OSC 52)",
+			"← / →            Prev / next sibling (Browse Mode)",
+			"Home / u         Parent folder (Browse Mode)",
+		},
 		ExtraKeys:  extraKeys,
 		UpIsParent: true,
 		MultiFile:  multiFile,
@@ -512,7 +512,7 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 		OnOverlayShown: func() {
 			showMeta = false
 		},
-		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode) string {
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge, extraHints string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode) string {
 			if showMeta {
 				for i := 0; i < bodyH && i < len(metaLines); i++ {
 					cut, _ := term.SliceCols(metaLines[i], 0, w)
@@ -532,12 +532,8 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			badge := ""
-			if overlayBadge != "" {
-				badge = " [" + overlayBadge + "]"
-			}
 			return fmt.Sprintf(" %s (%s %dx%d) [%s]%s │ %s",
-				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, badge, hints)
+				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, overlayBadge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *ScaleMode) (nav.BrowseAction, bool) {
 			if ev.Kind == term.KeyRune {

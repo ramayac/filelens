@@ -19,7 +19,7 @@ import (
 
 // runInteractive runs a single flat, non-recursive navigation loop across all file types,
 // CLI file arguments, and the 'P' Plugins & Mods drawer, backed by nav.History and plugin.Host.
-func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.Registry, host *plugin.Host, cfgPath string) error {
+func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.Registry, host *plugin.Host) error {
 	var history nav.History
 	fileIdx := 0
 	curPath := files[0]
@@ -59,7 +59,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 	finishBrowse := func(act nav.BrowseAction, keepTop int) bool {
 		if act == nav.BrowseOpenPlugins {
 			startLine = keepTop
-			_, _ = plugin.RunDrawer(tty, host, cfgPath, cfg)
+			_, _ = plugin.RunDrawer(tty, host, cfg)
 			return true
 		}
 		return applyBrowse(act) || popOrExit(curPath, keepTop)
@@ -89,7 +89,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 				if dRes.Selected != "" {
 					prevPath = filepath.Join(dRes.Path, dRes.Selected)
 				}
-				_, _ = plugin.RunDrawer(tty, host, cfgPath, cfg)
+				_, _ = plugin.RunDrawer(tty, host, cfg)
 				continue
 			default:
 				return nil
@@ -122,7 +122,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			FileBadge:     fileBadge,
 			InitialStatus: statusMsg,
 			ViewNested: func(t *term.TTY, entryName string, entryData []byte) error {
-				return viewInMemory(t, entryName, entryData, cfg, reg, host, cfgPath)
+				return viewInMemory(t, entryName, entryData, cfg, reg, host)
 			},
 		}
 		anchor = ""
@@ -215,7 +215,7 @@ func runInteractive(tty *term.TTY, files []string, cfg config.Config, reg *lang.
 			handleBrowseAction(&curPath, &startLine, &anchor, nav.BrowseParentDir)
 		case pager.ActionOpenPlugins:
 			startLine = pagerRes.TopLine
-			_, _ = plugin.RunDrawer(tty, host, cfgPath, cfg)
+			_, _ = plugin.RunDrawer(tty, host, cfg)
 		case pager.ActionPluginKey:
 			startLine = pagerRes.TopLine
 			oc, err := runPagerPluginAction(tty, host, reg, curPath, curPath, docMeta, pagerRes.PluginKey, cfg, multiFile)
@@ -293,7 +293,7 @@ func dirCursorName(dir, lastPath string) string {
 	return filepath.Base(absLast)
 }
 
-func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry, host *plugin.Host, cfgPath string) error {
+func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, reg *lang.Registry, host *plugin.Host) error {
 	cfgNested := cfg
 	cfgNested.Browse = false
 	topLine := 0
@@ -305,7 +305,7 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 			CanBack:   true,
 			StartLine: topLine,
 			ViewNested: func(t *term.TTY, n string, d []byte) error {
-				return viewInMemory(t, n, d, cfgNested, reg, host, cfgPath)
+				return viewInMemory(t, n, d, cfgNested, reg, host)
 			},
 		}
 		target := plugin.Target{
@@ -320,7 +320,7 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		}
 		if iRes.Handled && !iRes.UsedPager {
 			if iRes.BrowseAct == nav.BrowseOpenPlugins {
-				_, _ = plugin.RunDrawer(tty, host, cfgPath, cfgNested)
+				_, _ = plugin.RunDrawer(tty, host, cfgNested)
 				continue
 			}
 			return nil
@@ -340,13 +340,13 @@ func viewInMemory(tty *term.TTY, name string, data []byte, cfg config.Config, re
 		switch res.Action {
 		case pager.ActionOpenPlugins:
 			topLine = res.TopLine
-			_, _ = plugin.RunDrawer(tty, host, cfgPath, cfgNested)
+			_, _ = plugin.RunDrawer(tty, host, cfgNested)
 			continue
 		case pager.ActionPluginKey:
 			topLine = res.TopLine
 			oc, _ := runPagerPluginAction(tty, host, reg, name, "", docMeta, res.PluginKey, cfgNested, false)
 			if oc.ExitViewer && oc.BrowseAct == nav.BrowseOpenPlugins {
-				_, _ = plugin.RunDrawer(tty, host, cfgPath, cfgNested)
+				_, _ = plugin.RunDrawer(tty, host, cfgNested)
 			}
 			continue
 		}

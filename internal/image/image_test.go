@@ -161,7 +161,7 @@ func TestRunViewerToggleOverlayAndExtraKeyPrecedence(t *testing.T) {
 		BaseImage: func() (image.Image, string) {
 			return base, ""
 		},
-		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, badge string, proto Protocol, w, h, bodyH int, scale ScaleMode) string {
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, badge, _ string, proto Protocol, w, h, bodyH int, scale ScaleMode) string {
 			seenBadges = append(seenBadges, badge)
 			WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scale, 1.0, true)
 			return " test.png"
@@ -182,8 +182,8 @@ func TestRunViewerToggleOverlayAndExtraKeyPrecedence(t *testing.T) {
 	if overlayCalls != 1 {
 		t.Fatalf("expected ToggleOverlay cached to 1 call for unchanged base image, got %d", overlayCalls)
 	}
-	// Frames: initial ("") -> b ON ("ocr:1") -> b OFF ("") -> b ON ("ocr:1")
-	if len(seenBadges) < 4 || seenBadges[0] != "" || seenBadges[1] != "ocr:1" || seenBadges[2] != "" || seenBadges[3] != "ocr:1" {
+	// Frames: initial ("") -> b ON (" [ocr:1]") -> b OFF ("") -> b ON (" [ocr:1]")
+	if len(seenBadges) < 4 || seenBadges[0] != "" || seenBadges[1] != " [ocr:1]" || seenBadges[2] != "" || seenBadges[3] != " [ocr:1]" {
 		t.Fatalf("unexpected overlay badge sequence: %#v", seenBadges)
 	}
 }

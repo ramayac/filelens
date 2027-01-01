@@ -329,34 +329,18 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 	var cachedKittyB64 string
 	isKitty := imageview.DetectProtocol() == imageview.ProtocolKitty && !cfg.NoColor
 
-	helpLines := []string{
-		"n / p, j / k     Next / previous page",
-		"g / G            First / last page",
-		"z                Cycle scale mode (fit, wide, orig)",
-		"v                Switch back to text view",
-		"y                Copy file path (OSC 52)",
-		"← / →            Prev / next sibling (Browse Mode)",
-		"Home / u         Parent folder (Browse Mode)",
-	}
-	var extraHints string
-	for _, ek := range extraKeys {
-		if ek.HelpLine != "" {
-			helpLines = append(helpLines, ek.HelpLine)
-		}
-		if ek.Hint != "" {
-			extraHints += "  " + ek.Hint
-		}
-	}
-	if multiFile {
-		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
-	}
-	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
-	helpLines = append(helpLines, "q / Esc          Quit")
-
 	return imageview.RunViewer(tty, cfg, imageview.ViewerSpec{
-		Path:       pdfPath,
-		HelpTitle:  "Visual PDF Help",
-		HelpLines:  helpLines,
+		Path:      pdfPath,
+		HelpTitle: "Visual PDF Help",
+		HelpLines: []string{
+			"n / p, j / k     Next / previous page",
+			"g / G            First / last page",
+			"z                Cycle scale mode (fit, wide, orig)",
+			"v                Switch back to text view",
+			"y                Copy file path (OSC 52)",
+			"← / →            Prev / next sibling (Browse Mode)",
+			"Home / u         Parent folder (Browse Mode)",
+		},
 		ExtraKeys:  extraKeys,
 		UpIsParent: false,
 		MultiFile:  multiFile,
@@ -384,7 +368,7 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 		BaseImage: func() (image.Image, string) {
 			return cachedImg, cachedKittyB64
 		},
-		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge string, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge, extraHints string, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
 			imageview.WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
 			hints := "?:help  n/p:page  z:size  y:copy" + extraHints + "  v:text  q:quit"
 			if cfg.Browse {
@@ -393,11 +377,7 @@ func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int,
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			badge := ""
-			if overlayBadge != "" {
-				badge = " [" + overlayBadge + "]"
-			}
-			return fmt.Sprintf(" %s [Page %d/%d] [%s]%s │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, badge, hints)
+			return fmt.Sprintf(" %s [Page %d/%d] [%s]%s │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, overlayBadge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *imageview.ScaleMode) (nav.BrowseAction, bool) {
 			switch ev.Kind {

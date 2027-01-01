@@ -178,12 +178,13 @@ func RenderDrawerFrame(scr *term.Screen, w, h int, rows []drawerRow, selectable 
 }
 
 // RunDrawer opens the interactive 'P' Plugins & Mods drawer over tty, allowing live
-// plugin toggling with atomic persistence to cfgPath (~/.config/filelens/config.json).
+// plugin toggling with atomic persistence to host.ConfigPath() (~/.config/filelens/config.json).
 // Returns changed=true if at least one plugin state changed during the drawer session.
-func RunDrawer(tty *term.TTY, host *Host, cfgPath string, cfg config.Config) (changed bool, err error) {
+func RunDrawer(tty *term.TTY, host *Host, cfg config.Config) (changed bool, err error) {
 	if host == nil {
 		return false, nil
 	}
+	cfgPath := host.ConfigPath()
 	scr := term.NewScreen(tty.Out())
 	var rows []drawerRow
 	var selectable []int

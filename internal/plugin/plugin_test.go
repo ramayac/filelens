@@ -314,6 +314,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 	pA := &stubPlugin{id: "alpha", title: "Alpha", group: GroupInspectors, defaultOn: true}
 	pB := &stubPlugin{id: "beta", title: "Beta", group: GroupHelpers, defaultOn: true}
 	h := NewHost(pA, pB)
+	h.SetConfigPath(cfgPath)
 
 	// Drive RunDrawer: j (move to beta), k (back to alpha), G (end), g (top),
 	// ? (open help), Esc (close help), y (copy env OSC 52), Space (toggle alpha off & save), P (close drawer)
@@ -328,7 +329,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 		term.KeyEvent{Kind: term.KeyRune, Rune: ' '},
 		term.KeyEvent{Kind: term.KeyRune, Rune: 'P'},
 	)
-	changed, err := RunDrawer(tty, h, cfgPath, config.Default())
+	changed, err := RunDrawer(tty, h, config.Default())
 	if err != nil || !changed {
 		t.Fatalf("expected changed=true err=nil from RunDrawer, got changed=%v err=%v", changed, err)
 	}

@@ -157,14 +157,14 @@ func run(args []string) int {
 			}
 			if res.Action == pager.ActionOpenPlugins {
 				topLine = res.TopLine
-				_, _ = plugin.RunDrawer(tty, host, cfgPath, cfg)
+				_, _ = plugin.RunDrawer(tty, host, cfg)
 				continue
 			}
 			return 0
 		}
 	}
 
-	if err := runInteractive(tty, cfg.Files, cfg, reg, host, cfgPath); err != nil {
+	if err := runInteractive(tty, cfg.Files, cfg, reg, host); err != nil {
 		tty.Restore()
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 		return 1
