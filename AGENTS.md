@@ -40,6 +40,8 @@ internal/
   term/                    # Raw mode, single shared tty.Keys() reader, ANSI Screen, word wrap, uniseg
   pager/                   # Viewport, scrolling, word wrap, smartcase search, filter, live reload
   guard/                   # Soft heap cap (FILELENS_MEM_LIMIT), transform cap, --debug stall watchdog
+  plugin/                  # In-process PluginHost, XDG config.json (0600), and 'P' Plugins drawer
+    builtins/              # Built-in Inspector, Transform, ViewerAction, and MetaEnricher plugins
   epub/                    # Zero-dep pure-Go EPUB reader (OPF, XHTML-to-Markdown, cover art)
   pdf/                     # Pure-Go PDF parser (internal/pdf/gopdf) + poppler/mupdf visual pages
   lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
@@ -70,8 +72,8 @@ test/e2e/                  # Real-binary PTY end-to-end scenarios (creack/pty, t
 
 ## Core Invariants & Engineering Rules
 
-- **Strictly read-only & DoS-hardened**: Never write, extract, or mutate user files on disk. Reject device nodes (`/dev/zero`, `/dev/urandom`, except `/dev/null`), sockets, and directories; cap gzip decompression at 64 MiB and archive listings at 100,000 entries.
-- **12-Factor CLI**: Configuration comes strictly from environment variables (`NO_COLOR`, `TERM`, `FILELENS_*`) and CLI flags. Diagnostics/errors go to `stderr` only; `stdout` is strictly for rendered/piped output.
+- **Strictly read-only on target files & DoS-hardened**: Never write, extract, or mutate inspected user files on disk (only explicit `P` Plugins drawer toggles write `0600` `~/.config/filelens/config.json`). Reject device nodes (`/dev/zero`, `/dev/urandom`, except `/dev/null`), sockets, and directories; cap gzip decompression at 64 MiB and archive listings at 100,000 entries.
+- **12-Factor CLI + XDG Plugin Config**: Configuration resolves with precedence `defaults < ~/.config/filelens/config.json < env vars (NO_COLOR, TERM, XDG_CONFIG_HOME, FILELENS_*) < CLI flags`. Diagnostics/errors go to `stderr` only; `stdout` is strictly for rendered/piped output.
 - **Single TTY key reader**: Never call `tty.In().Read()` directly from views — always consume `tty.Keys()` so nested views (pager ↔ link ↔ zip ↔ image) never race over stdin.
 - **Kitty / Ghostty Graphics Protocol**: Always include `q=2` (quiet) in Kitty sequences, clear placements with `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and `defer` exit, and swallow APC/DCS/OSC terminal responses in `term.ParseKey`. Use `Home` (not `Alt+Up`) for back/parent navigation on macOS Ghostty.
 - **Keep the binary tiny and CGO-free**: Avoid heavy frameworks (no Chroma, Bubbletea, Cobra, or CGO). Prefer stdlib + zero-dependency pure-Go parsers.

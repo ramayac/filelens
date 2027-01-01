@@ -97,6 +97,21 @@ func OpenTTY(enableMouse bool) (*TTY, error) {
 	return t, nil
 }
 
+// NewTestTTY constructs a deterministic 80x24 non-raw TTY backed by out and pre-queued keys for unit tests.
+func NewTestTTY(out *os.File, keys ...KeyEvent) *TTY {
+	ch := make(chan KeyEvent, len(keys))
+	for _, k := range keys {
+		ch <- k
+	}
+	close(ch)
+	return &TTY{
+		out:      out,
+		restored: true,
+		resizeCh: make(chan os.Signal),
+		keyCh:    ch,
+	}
+}
+
 // Out returns the terminal output writer.
 func (t *TTY) Out() io.Writer { return t.out }
 

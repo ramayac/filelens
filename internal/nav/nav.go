@@ -24,6 +24,7 @@ const (
 	BrowsePrevFile
 	BrowseNextFile
 	BrowseSwitchToText
+	BrowseOpenPlugins
 )
 
 // MatchBrowseKey handles shared quit, sibling, parent-folder, and multi-file navigation shortcuts.
@@ -64,6 +65,8 @@ func MatchBrowseKey(ev term.KeyEvent, browse, multiFile, upIsParent bool) (Brows
 			if multiFile {
 				return BrowseNextFile, true
 			}
+		case 'P':
+			return BrowseOpenPlugins, true
 		}
 	}
 	return BrowseQuit, false

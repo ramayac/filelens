@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2027-01-01] ingest | Add PluginHost, P Plugins drawer, and XDG config.json persistence
+
+- Added `internal/plugin` (`Host`, narrow opt-in capability interfaces, atomic `0600` `~/.config/filelens/config.json` persistence, `--list-plugins` / `--plugins`, and the grouped `P` Plugins & Mods drawer) and registered all built-in inspectors, transforms, and media helpers in `internal/plugin/builtins`.
+- Unified format and transform dispatch across `cmd/filelens/main.go`, `cmd/filelens/interactive.go`, `internal/pager`, `internal/image`, `internal/pdf`, and `internal/meta`.
+- Updated `wiki/prologue/repo-map.md`, `wiki/architectures/inspectors-and-navigation.md`, `wiki/architectures/security-and-self-upgrade.md`, `wiki/operations/keybindings.md`, `AGENTS.md`, `README.md`, and `man/filelens.1`.
+
 ## [2026-12-16] ingest | Document code-reduction experiment insights and lessons
 
 - Added Lesson 11 (code-reduction experiment insights on vendored `gopdf` surface area, embedding `*code.Language`, shared TUI helpers, and binary-size vs. source-size effects) to `wiki/incidents/lessons-learned.md`.

@@ -69,6 +69,11 @@ func TestParseFlagsOverrideEnv(t *testing.T) {
 	if err != nil || !upCfg.Upgrade || !upCfg.JSONOutput || upCfg.MetaOnly {
 		t.Errorf("expected --upgrade --json without MetaOnly, got %+v err=%v", upCfg, err)
 	}
+	// --list-plugins --json must NOT flip MetaOnly on either.
+	lpCfg, err := Parse([]string{"--list-plugins", "--json"}, nil)
+	if err != nil || !lpCfg.ListPlugins || !lpCfg.JSONOutput || lpCfg.MetaOnly {
+		t.Errorf("expected --list-plugins --json without MetaOnly, got %+v err=%v", lpCfg, err)
+	}
 }
 
 func TestParseLineRangeErrors(t *testing.T) {
@@ -111,6 +116,7 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 	u := UsageText("v0.3.0")
 	for _, want := range []string{
 		"--meta", "--json", "--cat", "--lines", "--browse",
+		"--plugins", "--list-plugins",
 		"--upgrade", "--from-source", "--require-attestation",
 		"--line-numbers", "--wrap", "--raw-ansi", "--mouse",
 		"--mask-secrets", "--csv-table", "--theme", "--icons", "--tabsize",
@@ -118,7 +124,8 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
 		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
 		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MASK_SECRETS",
-		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_MEM_LIMIT",
+		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_PLUGINS",
+		"FILELENS_CONFIG", "FILELENS_MEM_LIMIT",
 	} {
 		if !strings.Contains(u, want) {
 			t.Errorf("UsageText missing %q (help text drifted from config)", want)
@@ -141,4 +148,33 @@ func FuzzParseArgs(f *testing.F) {
 		}
 		_, _ = Parse(args, func(k string) string { return env[k] })
 	})
+}
+
+func TestParsePluginToggles(t *testing.T) {
+	env := map[string]string{"FILELENS_PLUGINS": "none,+epub"}
+	cfg, err := Parse([]string{"--plugins", "-csv_table, !pdf_visual , audio"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected Parse error: %v", err)
+	}
+	want := []PluginToggle{
+		{ID: "all", Enabled: false},
+		{ID: "epub", Enabled: true},
+		{ID: "csv_table", Enabled: false},
+		{ID: "pdf_visual", Enabled: false},
+		{ID: "audio", Enabled: true},
+	}
+	if len(cfg.PluginToggles) != len(want) {
+		t.Fatalf("got %+v, want %+v", cfg.PluginToggles, want)
+	}
+	for i := range want {
+		if cfg.PluginToggles[i] != want[i] {
+			t.Errorf("toggle[%d] = %+v, want %+v", i, cfg.PluginToggles[i], want[i])
+		}
+	}
+
+	for _, bad := range []string{"-", "!", "+", "epub,\x00bad"} {
+		if _, err := ParsePluginToggles(bad); err == nil {
+			t.Errorf("expected error for invalid plugin spec %q", bad)
+		}
+	}
 }

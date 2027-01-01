@@ -122,6 +122,12 @@ func ParseReaderAt(name string, r io.ReaderAt, size int64, extractText bool) (do
 
 // RenderText formats a parsed PDF into readable text pages for the pager and --cat mode.
 func RenderText(doc *Document) []byte {
+	return RenderTextWithOptions(doc, true)
+}
+
+// RenderTextWithOptions formats a parsed PDF into readable text pages, suppressing
+// visual helper hints when allowVisual is false (e.g. pdf_visual plugin disabled).
+func RenderTextWithOptions(doc *Document, allowVisual bool) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "PDF:    %s", filepath.Base(doc.Name))
 	if doc.Version != "" {
@@ -133,8 +139,10 @@ func RenderText(doc *Document) []byte {
 			fmt.Fprintf(&b, "%-7s %s\n", key+":", v)
 		}
 	}
-	if tool := VisualTool(); tool != "" {
-		fmt.Fprintf(&b, "Visual: press 'v' to render pages via %s\n", tool)
+	if allowVisual {
+		if tool := VisualTool(); tool != "" {
+			fmt.Fprintf(&b, "Visual: press 'v' to render pages via %s\n", tool)
+		}
 	}
 	b.WriteByte('\n')
 
@@ -152,14 +160,16 @@ func RenderText(doc *Document) []byte {
 	}
 	if doc.ParseErr != "" && len(doc.Pages) == 0 {
 		fmt.Fprintf(&b, "Note: Pure-Go text extraction could not parse this PDF (%s).\n", doc.ParseErr)
-		if tool := VisualTool(); tool != "" {
-			fmt.Fprintf(&b, "Press 'v' to view pages visually with %s.\n", tool)
-		} else {
-			b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to view pages visually with 'v'.\n")
+		if allowVisual {
+			if tool := VisualTool(); tool != "" {
+				fmt.Fprintf(&b, "Press 'v' to view pages visually with %s.\n", tool)
+			} else {
+				b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to view pages visually with 'v'.\n")
+			}
 		}
 	} else if !hasText && doc.NumPages > 0 {
 		b.WriteString("Note: This PDF appears to be scanned or image-only.\n")
-		if VisualTool() == "" {
+		if allowVisual && VisualTool() == "" {
 			b.WriteString("Install poppler (pdftoppm) or mupdf (mutool) to render pages visually with 'v'.\n")
 		}
 	}
@@ -287,6 +297,11 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 
 // RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
 func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
+	return RunVisualWithExtras(tty, pdfPath, doc, cfg, multiFile, nil)
+}
+
+// RunVisualWithExtras renders PDF pages visually with optional plugin-contributed ExtraKeys.
+func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
 	if doc.NumPages <= 0 {
 		return nav.BrowseSwitchToText, nil
 	}
@@ -305,15 +320,22 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, 
 		"← / →            Prev / next sibling (Browse Mode)",
 		"Home / u         Parent folder (Browse Mode)",
 	}
+	for _, ek := range extraKeys {
+		if ek.HelpLine != "" {
+			helpLines = append(helpLines, ek.HelpLine)
+		}
+	}
 	if multiFile {
 		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
 	}
+	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
 	helpLines = append(helpLines, "q / Esc          Quit")
 
 	return imageview.RunViewer(tty, cfg, imageview.ViewerSpec{
 		Path:       pdfPath,
 		HelpTitle:  "Visual PDF Help",
 		HelpLines:  helpLines,
+		ExtraKeys:  extraKeys,
 		UpIsParent: false,
 		MultiFile:  multiFile,
 		InitialErr: nav.BrowseSwitchToText,

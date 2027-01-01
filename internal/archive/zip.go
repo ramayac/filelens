@@ -316,6 +316,7 @@ func Run(tty *term.TTY, l *Listing, cfg config.Config, multiFile bool, onOpen fu
 			if multiFile {
 				helpLines = append(helpLines, "{ / }            Prev / next CLI file")
 			}
+			helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
 			helpLines = append(helpLines, "q / Esc          Quit")
 			term.RenderOverlay(dst, w, h, "Archive Inspector Help", helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}

@@ -254,12 +254,14 @@ type DirAction uint8
 const (
 	DirQuit DirAction = iota
 	DirOpenFile
+	DirOpenPlugins
 )
 
-// DirResult carries the chosen file path when DirAction == DirOpenFile.
+// DirResult carries the chosen file path (or active directory and cursor entry for DirOpenPlugins).
 type DirResult struct {
-	Action DirAction
-	Path   string
+	Action   DirAction
+	Path     string
+	Selected string
 }
 
 // RenderCat writes a clean, aligned directory listing for pipe and --cat mode.
@@ -449,6 +451,7 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 				"s                Cycle sort (name, size, date)",
 				".                Toggle hidden dotfiles",
 				"r                Refresh directory",
+				"P                Open Plugins & Mods drawer",
 				"g / G            Jump to top / bottom",
 				"q / Esc          Quit",
 			}, "Press ?, Esc, or q to close", cfg.NoColor)
@@ -655,6 +658,12 @@ func RunDir(tty *term.TTY, dir, selectName string, cfg config.Config, metaFn fun
 				}
 			case 'r':
 				refreshDir(true)
+			case 'P':
+				var sel string
+				if ls.Selected >= 0 && ls.Selected < len(view) {
+					sel = view[ls.Selected].Name
+				}
+				return DirResult{Action: DirOpenPlugins, Path: curDir, Selected: sel}, nil
 			}
 		}
 		if err := render(); err != nil {

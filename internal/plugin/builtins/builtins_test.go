@@ -1,0 +1,325 @@
+package builtins
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ramayac/filelens/internal/buffer"
+	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/lang/all"
+	"github.com/ramayac/filelens/internal/meta"
+	"github.com/ramayac/filelens/internal/nav"
+	"github.com/ramayac/filelens/internal/plugin"
+	"github.com/ramayac/filelens/internal/term"
+)
+
+func buildMinimalEPUBBytes(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	fw, err := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("application/epub+zip"))
+
+	cw, _ := zw.Create("META-INF/container.xml")
+	_, _ = cw.Write([]byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+
+	ow, _ := zw.Create("content.opf")
+	_, _ = ow.Write([]byte(`<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Plugin Test Book</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`))
+
+	chw, _ := zw.Create("ch1.xhtml")
+	_, _ = chw.Write([]byte(`<html><body><h1>Chapter One</h1><p>Hello from EPUB plugin.</p></body></html>`))
+
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func buildPNGWithTextChunk(t *testing.T, key, val string) []byte {
+	t.Helper()
+	var rawPNG bytes.Buffer
+	if err := png.Encode(&rawPNG, image.NewRGBA(image.Rect(0, 0, 4, 3))); err != nil {
+		t.Fatal(err)
+	}
+	src := rawPNG.Bytes()
+	// Insert a tEXt chunk right before IEND (last 12 bytes)
+	iend := src[len(src)-12:]
+	prefix := src[:len(src)-12]
+	payload := append([]byte(key), 0)
+	payload = append(payload, []byte(val)...)
+
+	var out bytes.Buffer
+	out.Write(prefix)
+	_ = binary.Write(&out, binary.BigEndian, uint32(len(payload)))
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte("tEXt"))
+	_, _ = crc.Write(payload)
+	out.WriteString("tEXt")
+	out.Write(payload)
+	_ = binary.Write(&out, binary.BigEndian, crc.Sum32())
+	out.Write(iend)
+	return out.Bytes()
+}
+
+type customEnricherPlugin struct{}
+
+func (*customEnricherPlugin) ID() string           { return "test_enricher" }
+func (*customEnricherPlugin) Title() string        { return "Test Enricher" }
+func (*customEnricherPlugin) Group() string        { return plugin.GroupMetadata }
+func (*customEnricherPlugin) DefaultEnabled() bool { return true }
+func (*customEnricherPlugin) OnEnable() error      { return nil }
+func (*customEnricherPlugin) OnDisable()           {}
+func (*customEnricherPlugin) EnrichMeta(_ string, _ []byte, info *meta.Info) {
+	info.Properties["custom_plugin_tag"] = "active"
+}
+
+func TestDefaultHostInspectorsFallbackAndTransforms(t *testing.T) {
+	host := NewDefaultHost()
+	reg := all.DefaultRegistry()
+	cfg := config.Default()
+	cfg.NoColor = true
+
+	// 1. EPUB enabled -> renders book Markdown; EPUB disabled -> falls through to ZIP archive listing!
+	epubBytes := buildMinimalEPUBBytes(t)
+	epubTarget := plugin.Target{
+		Name: "sample.epub",
+		Head: epubBytes,
+		Data: epubBytes,
+		Size: int64(len(epubBytes)),
+	}
+	env := plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}
+
+	var outBook bytes.Buffer
+	handled, err := host.RenderCat(&outBook, epubTarget, env)
+	if !handled || err != nil || !strings.Contains(outBook.String(), "Hello from EPUB plugin.") {
+		t.Fatalf("expected EPUB markdown output when epub enabled, handled=%v err=%v out=%q", handled, err, outBook.String())
+	}
+
+	if _, err := host.SetEnabled("epub", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	var outZip bytes.Buffer
+	handled, err = host.RenderCat(&outZip, epubTarget, env)
+	if !handled || err != nil || !strings.Contains(outZip.String(), "META-INF/container.xml") {
+		t.Fatalf("expected fallback to ZIP archive listing when epub disabled, handled=%v err=%v out=%q", handled, err, outZip.String())
+	}
+
+	// 2. CSV transform plugin enabled vs disabled
+	csvBuf := buffer.FromBytes("scores.csv", []byte("name,score\nalice,99\n"))
+	csvLang := reg.Detect("scores.csv", csvBuf.Line(0))
+
+	var outTable bytes.Buffer
+	if err := EmitBuffer(&outTable, csvBuf, csvLang, cfg, host); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outTable.String(), "┌") {
+		t.Fatalf("expected Unicode table when csv_table enabled, got:\n%s", outTable.String())
+	}
+
+	if _, err := host.SetEnabled("csv_table", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	var outRawCSV bytes.Buffer
+	if err := EmitBuffer(&outRawCSV, csvBuf, csvLang, cfg, host); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(outRawCSV.String(), "┌") || !strings.Contains(outRawCSV.String(), "name,score") {
+		t.Fatalf("expected raw CSV when csv_table disabled, got:\n%s", outRawCSV.String())
+	}
+
+	// 3. exif_meta toggle & custom MetaEnricherPlugin
+	host.Register(&customEnricherPlugin{})
+	pngBytes := buildPNGWithTextChunk(t, "Author", "Rodrigo")
+
+	infoOn, err := meta.ExtractWithOptions("pic.png", pngBytes, reg, host.MetaExtractOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infoOn.Tags["Author"] != "Rodrigo" || infoOn.Properties["dimensions"] != "4x3" || infoOn.Properties["custom_plugin_tag"] != "active" {
+		t.Fatalf("expected PNG chunk tag, dimensions, and custom enricher when enabled: %+v", infoOn)
+	}
+
+	_, _ = host.SetEnabled("exif_meta", false, "")
+	_, _ = host.SetEnabled("test_enricher", false, "")
+	infoOff, err := meta.ExtractWithOptions("pic.png", pngBytes, reg, host.MetaExtractOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasTag := infoOff.Tags["Author"]; hasTag {
+		t.Errorf("expected PNG tEXt chunk omitted when exif_meta disabled, got tags=%+v", infoOff.Tags)
+	}
+	if infoOff.Properties["dimensions"] != "4x3" {
+		t.Errorf("expected dimensions retained when exif_meta disabled, got %+v", infoOff.Properties)
+	}
+	if _, hasCustom := infoOff.Properties["custom_plugin_tag"]; hasCustom {
+		t.Errorf("expected disabled test_enricher skipped, got %+v", infoOff.Properties)
+	}
+}
+
+func TestBuiltinsConfigValidation(t *testing.T) {
+	host := NewDefaultHost()
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"csv_table":   {Mode: "manual"},
+		"secret_mask": {Mode: "auto"},
+	}); err != nil {
+		t.Fatalf("expected valid transform modes to pass, got %v", err)
+	}
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"csv_table": {Mode: "invalid_mode"},
+	}); err == nil {
+		t.Fatal("expected invalid transform mode to be rejected")
+	}
+}
+
+func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
+	dir := t.TempDir()
+	host := NewDefaultHost()
+	reg := all.DefaultRegistry()
+	cfg := config.Default()
+	cfg.NoColor = true
+	env := plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}
+
+	newQuitTTY := func() *term.TTY {
+		f, err := os.CreateTemp(dir, "tty-*.out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return term.NewTestTTY(f, term.KeyEvent{Kind: term.KeyRune, Rune: 'q'})
+	}
+
+	// 1. Torrent inspector (--cat and interactive)
+	torBytes := []byte("d8:announce25:https://tracker.example/a4:infod6:lengthi1024e4:name8:demo.iso12:piece lengthi16384e6:pieces20:01234567890123456789ee")
+	torTarget := plugin.Target{Name: "demo.torrent", Head: torBytes, Data: torBytes, Size: int64(len(torBytes))}
+	var torCat bytes.Buffer
+	if ok, err := host.RenderCat(&torCat, torTarget, env); !ok || err != nil || !strings.Contains(torCat.String(), "demo.iso") {
+		t.Fatalf("torrent RenderCat failed: ok=%v err=%v out=%q", ok, err, torCat.String())
+	}
+	if res, err := host.InspectInteractive(newQuitTTY(), torTarget, env); err != nil || !res.Handled || !res.UsedPager {
+		t.Fatalf("torrent InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+
+	// 2. PDF inspector (--cat, interactive, and pdf_visual Status + ViewerActions)
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
+	pdfPath := filepath.Join(dir, "doc.pdf")
+	if err := os.WriteFile(pdfPath, pdfBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pdfTarget := plugin.Target{Name: pdfPath, DiskPath: pdfPath, Head: pdfBytes, Size: int64(len(pdfBytes)), Regular: true}
+	var pdfCat bytes.Buffer
+	if ok, err := host.RenderCat(&pdfCat, pdfTarget, env); !ok || err != nil || !strings.Contains(pdfCat.String(), "PDF:") {
+		t.Fatalf("pdf RenderCat failed: ok=%v err=%v out=%q", ok, err, pdfCat.String())
+	}
+	pdfRes, err := host.InspectInteractive(newQuitTTY(), pdfTarget, env)
+	if err != nil || !pdfRes.Handled || !pdfRes.UsedPager || pdfRes.DocMeta == nil {
+		t.Fatalf("pdf InspectInteractive failed: res=%+v err=%v", pdfRes, err)
+	}
+	vActs := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: pdfPath, DiskPath: pdfPath, Meta: pdfRes.DocMeta, Host: host, Reg: reg})
+	if len(vActs) != 1 || vActs[0].Key != 'v' {
+		t.Fatalf("expected 'v' ViewerAction from pdf_visual, got %+v", vActs)
+	}
+
+	// 3. Image inspector (--cat and interactive)
+	pngBytes := buildPNGWithTextChunk(t, "Comment", "hi")
+	imgPath := filepath.Join(dir, "pic.png")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imgTarget := plugin.Target{Name: imgPath, DiskPath: imgPath, Head: pngBytes, Size: int64(len(pngBytes)), Regular: true}
+	var imgCat bytes.Buffer
+	if ok, err := host.RenderCat(&imgCat, imgTarget, env); !ok || err != nil || !strings.Contains(imgCat.String(), "4x3") {
+		t.Fatalf("image RenderCat failed: ok=%v err=%v out=%q", ok, err, imgCat.String())
+	}
+	if res, err := host.InspectInteractive(newQuitTTY(), imgTarget, env); err != nil || !res.Handled || res.BrowseAct != nav.BrowseQuit {
+		t.Fatalf("image InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+
+	// 4. Audio FLAC inspector (--cat and interactive)
+	var flac bytes.Buffer
+	flac.WriteString("fLaC")
+	// Minimal STREAMINFO last-metadata-block (header 0x80, len 34)
+	flac.Write([]byte{0x80, 0x00, 0x00, 34})
+	flac.Write(make([]byte, 34))
+	flacBytes := flac.Bytes()
+	audTarget := plugin.Target{Name: "song.flac", Head: flacBytes, Data: flacBytes, Size: int64(len(flacBytes))}
+	var audCat bytes.Buffer
+	if ok, err := host.RenderCat(&audCat, audTarget, env); !ok || err != nil || !strings.Contains(audCat.String(), "FLAC") {
+		t.Fatalf("audio RenderCat failed: ok=%v err=%v out=%q", ok, err, audCat.String())
+	}
+	if res, err := host.InspectInteractive(newQuitTTY(), audTarget, env); err != nil || !res.Handled {
+		t.Fatalf("audio InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+
+	// 5. EPUB with cover art -> epub_cover ViewerActions & BuildViewerExtraKeys + Archive Pane mode & interactive
+	var epubCov bytes.Buffer
+	zw := zip.NewWriter(&epubCov)
+	mw, _ := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
+	_, _ = mw.Write([]byte("application/epub+zip"))
+	cw, _ := zw.Create("META-INF/container.xml")
+	_, _ = cw.Write([]byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	ow, _ := zw.Create("content.opf")
+	_, _ = ow.Write([]byte(`<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Cov</dc:title><meta name="cover" content="cov"/></metadata><manifest><item id="cov" href="cover.png" media-type="image/png"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`))
+	cvw, _ := zw.Create("cover.png")
+	_, _ = cvw.Write(pngBytes)
+	chw, _ := zw.Create("ch1.xhtml")
+	_, _ = chw.Write([]byte(`<html><body><p>Body</p></body></html>`))
+	_ = zw.Close()
+
+	epubBytes := epubCov.Bytes()
+	epubTarget := plugin.Target{Name: "book.epub", Head: epubBytes, Data: epubBytes, Size: int64(len(epubBytes))}
+	epRes, err := host.InspectInteractive(newQuitTTY(), epubTarget, env)
+	if err != nil || !epRes.Handled || !epRes.UsedPager || epRes.DocMeta == nil {
+		t.Fatalf("epub InspectInteractive failed: res=%+v err=%v", epRes, err)
+	}
+	epActs := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: "book.epub", Meta: epRes.DocMeta, Host: host, Reg: reg})
+	if len(epActs) != 1 || epActs[0].Key != 'v' {
+		t.Fatalf("expected epub_cover 'v' action, got %+v", epActs)
+	}
+	if _, err := epActs[0].Run(newQuitTTY(), cfg, false); err != nil {
+		t.Fatalf("epub_cover Run failed: %v", err)
+	}
+	eks := BuildViewerExtraKeys(host, plugin.ViewerContext{Kind: plugin.ViewerPager, Name: "book.epub", Meta: epRes.DocMeta, Host: host, Reg: reg}, cfg, false)
+	if len(eks) != 1 || eks[0].Key != 'v' {
+		t.Fatalf("expected 1 ExtraKey from BuildViewerExtraKeys, got %+v", eks)
+	}
+	if _, _, _, err := eks[0].OnPress(newQuitTTY()); err != nil {
+		t.Fatalf("ExtraKey OnPress failed: %v", err)
+	}
+
+	// Transform plugins auto-apply checks (json_pretty, secret_mask, mermaid, cp437)
+	maskCfg := cfg
+	maskCfg.MaskSecrets = true
+	maskCfg.MaskSecretsSet = true
+	envLang := reg.Detect(".env", []byte("API_KEY=secret123"))
+	envSpecs := host.TransformsFor(".env", envLang, maskCfg)
+	if len(envSpecs) != 1 || !envSpecs[0].AutoApply {
+		t.Fatalf("expected secret_mask AutoApply=true, got %+v", envSpecs)
+	}
+	masked, err := envSpecs[0].Transform([]byte("API_KEY=secret123\n"))
+	if err != nil || strings.Contains(string(masked), "secret123") {
+		t.Fatalf("expected masked secret output, got %q err=%v", string(masked), err)
+	}
+
+	_, _ = host.SetEnabled("epub", false, "")
+	paneEnv := env
+	paneEnv.Cfg.Pane = config.LineRange{Enabled: true, Start: 1, End: 2}
+	var paneZip bytes.Buffer
+	if ok, err := host.RenderCat(&paneZip, epubTarget, paneEnv); !ok || err != nil || paneZip.Len() == 0 {
+		t.Fatalf("archive Pane RenderCat failed: ok=%v err=%v", ok, err)
+	}
+	if res, err := host.InspectInteractive(newQuitTTY(), epubTarget, env); err != nil || !res.Handled {
+		t.Fatalf("archive InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+}

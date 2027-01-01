@@ -7,6 +7,7 @@ description: "Read-only DoS protections, 12-factor CLI rules, supply-chain harde
 sources:
   - file: internal/buffer/buffer.go
   - file: internal/config/config.go
+  - file: internal/plugin/config.go
   - file: internal/upgrade/upgrade.go
   - file: internal/upgrade/verify.go
   - file: .github/workflows/release.yml
@@ -28,9 +29,9 @@ related:
 - **Archive Limits**: ZIP and ISO listings stop at 100,000 entries and display a `[truncated]` indicator. In-memory entry previews cap at 32 MiB.
 - **Terminal Escape Safety**: Control bytes are escaped by default so untrusted files cannot inject terminal title or cursor sequences.
 
-## 12-Factor CLI Configuration
+## 12-Factor CLI and XDG Plugin Configuration
 
-`internal/config.Parse(args, getenv)` is a pure function with strict precedence: defaults < environment variables (`NO_COLOR`, `FILELENS_*`) < CLI flags. All errors and `--debug` diagnostics write to `stderr` only.
+`internal/config.Parse(args, getenv)` is a pure function. Plugin enable states resolve in `internal/plugin.Host.Sync` with strict precedence: built-in defaults < `~/.config/filelens/config.json` (`$XDG_CONFIG_HOME/filelens/config.json` or `$FILELENS_CONFIG`; set `FILELENS_CONFIG=none` for stateless mode) < environment variables (`NO_COLOR`, `FILELENS_*`) < CLI flags (`--plugins`, `--csv-table`, `--mask-secrets`). Target files remain strictly read-only; FileLens writes `config.json` (`0600`, atomic temp-file rename) only when the user toggles a plugin in the `P` drawer. All errors and `--debug` diagnostics write to `stderr` only.
 
 ## Fail-Closed Self-Upgrade (`fl --upgrade`)
 

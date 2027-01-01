@@ -77,9 +77,11 @@ Press `?` inside FileLens for the built-in help overlay, or see [Keybindings](wi
 
 ## Configuration
 
-Settings can be set via environment variables or CLI flags (flags take precedence):
+Press `P` (`Shift+P`) in any interactive view to open the **Plugins & Mods** drawer (`Space` toggles plugins live and saves `0600` state to `~/.config/filelens/config.json`, or `$XDG_CONFIG_HOME/filelens/config.json`). Run `fl --list-plugins` (or `fl --list-plugins --json`) to inspect plugin states from the CLI, and `--plugins epub,-csv_table` to override them per run.
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_MEM_LIMIT` (MiB, default `512`).
+Precedence order is `defaults < ~/.config/filelens/config.json < environment variables < CLI flags`:
+
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_PLUGINS`, `FILELENS_CONFIG` (`none` disables disk config), `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
 See the [Project Wiki](wiki/index.md) for architecture, runbooks, and [Supported Files](wiki/architectures/supported-files.md).
 

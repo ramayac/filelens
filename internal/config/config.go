@@ -16,6 +16,12 @@ type LineRange struct {
 	End     int // 1-based inclusive (0 means EOF)
 }
 
+// PluginToggle represents one explicit enable/disable override from FILELENS_PLUGINS or --plugins.
+type PluginToggle struct {
+	ID      string
+	Enabled bool
+}
+
 // Config holds all 12-factor configuration resolved from environment variables and CLI flags.
 type Config struct {
 	Files              []string
@@ -29,11 +35,15 @@ type Config struct {
 	Mouse              bool
 	NoColor            bool
 	MaskSecrets        bool
+	MaskSecretsSet     bool
 	CSVTable           bool
+	CSVTableSet        bool
 	Browse             bool
 	Upgrade            bool
 	FromSource         bool
 	RequireAttestation bool
+	ListPlugins        bool
+	PluginToggles      []PluginToggle
 	Theme              string
 	Icons              string // auto, nerd, unicode, none
 	TabSize            int
@@ -94,12 +104,21 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	}
 	if v := parseBoolEnv(getenv("FILELENS_CSV_TABLE")); v != nil {
 		cfg.CSVTable = *v
+		cfg.CSVTableSet = true
 	}
 	if v := parseBoolEnv(getenv("FILELENS_MASK_SECRETS")); v != nil {
 		cfg.MaskSecrets = *v
+		cfg.MaskSecretsSet = true
 	}
 	if v := parseBoolEnv(getenv("FILELENS_RAW_ANSI")); v != nil {
 		cfg.RawANSI = *v
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_PLUGINS")); v != "" {
+		toggles, err := ParsePluginToggles(v)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.PluginToggles = append(cfg.PluginToggles, toggles...)
 	}
 
 	// 2. CLI flags
@@ -107,6 +126,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.SetOutput(io.Discard)
 
 	var linesSpec string
+	var pluginsSpec string
 	var noLineNumbers bool
 
 	fs.BoolVar(&cfg.MetaOnly, "m", cfg.MetaOnly, "metadata-only mode")
@@ -125,6 +145,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
 	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
 	fs.BoolVar(&cfg.CSVTable, "csv-table", cfg.CSVTable, "open CSV/TSV files as aligned Unicode tables (default true)")
+	fs.StringVar(&pluginsSpec, "plugins", "", "comma-separated plugin overrides (e.g. epub,-csv_table)")
+	fs.BoolVar(&cfg.ListPlugins, "list-plugins", false, "list registered plugins and their status, then exit")
 	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
 	fs.BoolVar(&cfg.Browse, "browse", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
 	fs.BoolVar(&cfg.Upgrade, "upgrade", false, "self-upgrade to the latest verified GitHub release")
@@ -143,6 +165,21 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 			return cfg, nil
 		}
 		return cfg, err
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "csv-table":
+			cfg.CSVTableSet = true
+		case "mask-secrets":
+			cfg.MaskSecretsSet = true
+		}
+	})
+	if strings.TrimSpace(pluginsSpec) != "" {
+		toggles, err := ParsePluginToggles(pluginsSpec)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.PluginToggles = append(cfg.PluginToggles, toggles...)
 	}
 
 	if noLineNumbers {
@@ -178,7 +215,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		cfg.Pane = lr
 	}
 
-	if cfg.JSONOutput && !cfg.MetaOnly && !cfg.Upgrade {
+	if cfg.JSONOutput && !cfg.MetaOnly && !cfg.Upgrade && !cfg.ListPlugins {
 		cfg.MetaOnly = true
 	}
 
@@ -214,6 +251,40 @@ func ParseLineRange(spec string) (LineRange, error) {
 	return LineRange{Enabled: true, Start: start, End: end}, nil
 }
 
+// ParsePluginToggles parses a comma-separated plugin toggle list such as "epub,-csv_table,!pdf_visual".
+// Tokens prefixed with '-' or '!' disable the plugin; '+' or bare tokens enable it.
+// Special token "none" expands to "-all".
+func ParsePluginToggles(spec string) ([]PluginToggle, error) {
+	var out []PluginToggle
+	for _, raw := range strings.Split(spec, ",") {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		if strings.ContainsRune(tok, 0) {
+			return nil, errors.New("invalid NUL byte in plugin specification")
+		}
+		if strings.EqualFold(tok, "none") {
+			out = append(out, PluginToggle{ID: "all", Enabled: false})
+			continue
+		}
+		enabled := true
+		switch tok[0] {
+		case '-', '!':
+			enabled = false
+			tok = strings.TrimSpace(tok[1:])
+		case '+':
+			tok = strings.TrimSpace(tok[1:])
+		}
+		id := strings.ToLower(tok)
+		if id == "" {
+			return nil, fmt.Errorf("empty plugin name in %q", spec)
+		}
+		out = append(out, PluginToggle{ID: id, Enabled: enabled})
+	}
+	return out, nil
+}
+
 func parseBoolEnv(v string) *bool {
 	v = strings.TrimSpace(strings.ToLower(v))
 	if v == "" {
@@ -245,9 +316,11 @@ Modes:
   --json             Print metadata as JSON (implies -m)
   --cat              Print highlighted content to stdout and exit
   --lines M-N        Pane mode: print 1-based line range M-N and exit
+  --list-plugins     List registered plugins and config state, then exit
 
 Flags:
   -b, --browse       Browse mode: Left/Right step sibling files, Home/u opens parent dir
+  --plugins LIST     Override enabled plugins (e.g. epub,-csv_table; press P in TUI)
   --upgrade          Self-upgrade to the latest verified GitHub release
   --from-source      With --upgrade, build from pinned release tag via go install
   --require-attestation  With --upgrade, fail if provenance attestation is unavailable
@@ -269,6 +342,7 @@ Environment (12-factor):
   NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
   FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
   FILELENS_CSV_TABLE, FILELENS_MASK_SECRETS, FILELENS_RAW_ANSI,
-  FILELENS_ICONS, FILELENS_MEM_LIMIT (MiB, default 512)
+  FILELENS_ICONS, FILELENS_PLUGINS, FILELENS_CONFIG,
+  FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

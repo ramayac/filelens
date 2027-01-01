@@ -7,6 +7,10 @@ description: "Read-only archive, image, audio, torrent, and metadata inspectors 
 sources:
   - file: cmd/filelens/main.go
   - file: cmd/filelens/interactive.go
+  - file: internal/plugin/host.go
+  - file: internal/plugin/config.go
+  - file: internal/plugin/drawer.go
+  - file: internal/plugin/builtins/builtins.go
   - file: internal/archive/zip.go
   - file: internal/archive/iso.go
   - file: internal/epub/epub.go
@@ -30,9 +34,15 @@ related:
 ---
 # Inspectors, Metadata, and Navigation
 
-## Flat Interactive Loop
+## Flat Interactive Loop and `PluginHost`
 
-`runInteractive` in `cmd/filelens/main.go` runs a single flat `for` loop with zero recursion. Every view returns a typed navigation action (`ActionFollowLink`, `ActionBack`, `ActionForward`, `ActionPrevSibling`, `ActionNextSibling`, `ActionOpenParentDir`, `ActionQuit`) and closes its previous buffer before opening the next target.
+`runInteractive` in `cmd/filelens/interactive.go` runs a single flat `for` loop with zero recursion. Format inspectors, buffer transforms, visual viewer shortcuts, and metadata enrichers register explicitly in `internal/plugin/builtins` on an in-process `plugin.Host` (`CGO_ENABLED=0`, zero dynamic `.so` loading):
+
+- **`InspectorPlugin`**: Unifies disk interactive inspection, in-memory archive preview (`viewInMemory`), and non-interactive `--cat` / `--lines` output in deterministic priority order (`epub` registers before `archive`, so disabling `epub` inspects `.epub` files as raw `.zip` archives).
+- **`TransformPlugin`**: Attaches one or more key-toggled buffer transforms (`csv_table`, `json_pretty`, `secret_mask`, `mermaid`, `cp437`) to the pager.
+- **`ViewerActionPlugin`**: Attaches secondary view shortcuts (`epub_cover` `v`, `pdf_visual` `v`, and future external helpers) to `pager` or `imageview.RunViewer` only while enabled.
+- **`MetaEnricherPlugin`**: Contributes properties and tags during `meta.ExtractWithOptions` (`-m`, `--json`, directory `i` spot popup, and image `m` overlay).
+- **`P` Plugins & Mods Drawer**: Pressing `P` (`Shift+P`) in any interactive view opens the grouped drawer (`Format Inspectors`, `Transforms & Views`, `Media & External Tools`). `Space` toggles the selected plugin live with transactional rollback and saves `plugins.<id>.enabled` atomically (`0600`) to `~/.config/filelens/config.json` (`$XDG_CONFIG_HOME/filelens/config.json` or `$FILELENS_CONFIG`), preserving unknown JSON keys.
 
 ## Read-Only Inspectors
 

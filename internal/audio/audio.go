@@ -485,6 +485,7 @@ func Run(tty *term.TTY, info *Info, cfg config.Config, multiFile bool) (nav.Brow
 			if multiFile {
 				helpLines = append(helpLines, "{ / }            Prev / next CLI file")
 			}
+			helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
 			helpLines = append(helpLines, "q / Esc          Quit")
 			term.RenderOverlay(dst, w, h, "Audio Card Help", helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}

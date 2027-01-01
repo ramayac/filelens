@@ -6,6 +6,7 @@ lifecycle: current
 description: "Overview of the FileLens repository layout, modules, and build commands."
 sources:
   - file: cmd/filelens/main.go
+  - file: internal/plugin/host.go
   - file: Makefile
   - file: go.mod
 tags:
@@ -26,6 +27,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `internal/term/` — Raw terminal setup, single shared `tty.Keys()` reader, 64 KiB buffered ANSI renderer, word-boundary wrapping (`WordWrapRanges`), and `rivo/uniseg` width slicing.
 - `internal/pager/` — Interactive text viewport, word wrap (`w` / `[wrap]`), smartcase search, line filter, and `fsnotify` live reload.
 - `internal/guard/` — Soft heap memory cap (`FILELENS_MEM_LIMIT`), transformer size caps, and `--debug` stall watchdog.
+- `internal/plugin/` & `internal/plugin/builtins/` — In-process `PluginHost`, opt-in capability hooks (`InspectorPlugin`, `TransformPlugin`, `ViewerActionPlugin`, `MetaEnricherPlugin`), atomic `0600` `~/.config/filelens/config.json` persistence, and the `P` Plugins & Mods drawer.
 - `internal/epub/` — Zero-dependency pure-Go EPUB reader (OPF metadata, spine chapters, XHTML-to-Markdown, and cover art).
 - `internal/lang/` — Modular language interfaces (`Language`, `LinkFinder`, `Transformer`), 512-line checkpoint cache, themes, and 12 language packages.
 - `internal/nav/` — Back and forward history stack and Markdown, HTML, M3U, and Go import link resolver.

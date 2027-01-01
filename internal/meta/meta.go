@@ -46,12 +46,39 @@ const (
 	maxTorrentRead    = 16 * 1024 * 1024
 )
 
+// ExtractOptions controls plugin-gated metadata extraction and post-extraction enrichers.
+type ExtractOptions struct {
+	IsEnabled func(pluginID string) bool
+	Enrichers []func(path string, head []byte, info *Info)
+}
+
+func (o ExtractOptions) enabled(id string) bool {
+	if o.IsEnabled == nil {
+		return true
+	}
+	return o.IsEnabled(id)
+}
+
+func (o ExtractOptions) runEnrichers(path string, head []byte, info *Info) *Info {
+	for _, fn := range o.Enrichers {
+		if fn != nil {
+			fn(path, head, info)
+		}
+	}
+	return info
+}
+
 // Extract inspects path (and optional pre-read bytes) and builds a unified Info.
 // For files on disk (data == nil), it uses io.ReaderAt / header reads / mmap so large
 // archives, books, PDFs, media, and logs are inspected without loading 64 MiB into RAM.
 func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
+	return ExtractWithOptions(path, data, reg, ExtractOptions{})
+}
+
+// ExtractWithOptions inspects path like Extract while honoring enabled plugins and enrichers.
+func ExtractWithOptions(path string, data []byte, reg *lang.Registry, opts ExtractOptions) (*Info, error) {
 	if path != "" && data == nil {
-		return extractFromDisk(path, reg)
+		return extractFromDisk(path, reg, opts)
 	}
 	info := &Info{
 		File:       path,
@@ -59,51 +86,55 @@ func Extract(path string, data []byte, reg *lang.Registry) (*Info, error) {
 		Properties: make(map[string]string),
 		Tags:       make(map[string]string),
 	}
-	if archive.IsISOAt(bytes.NewReader(data)) {
+	if opts.enabled("archive") && archive.IsISOAt(bytes.NewReader(data)) {
 		if listing, err := archive.FromISOBytes(path, data); err == nil {
-			return isoMetaInfo(path, info.FileSize, "", listing), nil
+			return opts.runEnrichers(path, data, isoMetaInfo(path, info.FileSize, "", listing)), nil
 		}
 	}
-	if torrent.Sniff(path, data) {
+	if opts.enabled("torrent") && torrent.Sniff(path, data) {
 		if ti, err := torrent.Parse(data); err == nil {
 			fillTorrentMeta(info, ti)
-			return info, nil
+			return opts.runEnrichers(path, data, info), nil
 		}
 	}
-	if pdfview.Sniff(data) {
+	if opts.enabled("pdf") && pdfview.Sniff(data) {
 		if doc, err := pdfview.ParseReaderAt(path, bytes.NewReader(data), int64(len(data)), false); err == nil {
 			fillPDFMeta(info, doc)
-			return info, nil
+			return opts.runEnrichers(path, data, info), nil
 		}
 	}
-	if _, ok := audio.SniffFormat(path, data); ok {
-		if ai, err := audio.Parse(path, data); err == nil {
-			fillAudioMeta(info, ai)
-			return info, nil
+	if opts.enabled("audio") {
+		if _, ok := audio.SniffFormat(path, data); ok {
+			if ai, err := audio.Parse(path, data); err == nil {
+				fillAudioMeta(info, ai)
+				return opts.runEnrichers(path, data, info), nil
+			}
 		}
 	}
-	if imgFmt, ok := imageview.SniffFormat(data); ok {
-		info.Format = imgFmt
-		extractImageMeta(imgFmt, data, info)
-		return info, nil
+	if opts.enabled("image") {
+		if imgFmt, ok := imageview.SniffFormat(data); ok {
+			info.Format = imgFmt
+			extractImageMeta(imgFmt, data, info, opts.enabled("exif_meta"))
+			return opts.runEnrichers(path, data, info), nil
+		}
 	}
-	if epub.Sniff(path, data) {
+	if opts.enabled("epub") && epub.Sniff(path, data) {
 		if book, err := epub.ParseReaderAt(path, bytes.NewReader(data), int64(len(data)), false); err == nil {
 			fillEPUBMeta(info, book)
-			return info, nil
+			return opts.runEnrichers(path, data, info), nil
 		}
 	}
-	if archive.IsZip(data) {
+	if opts.enabled("archive") && archive.IsZip(data) {
 		if listing, err := archive.FromBytes(path, data); err == nil {
 			fillZipMeta(info, listing)
-			return info, nil
+			return opts.runEnrichers(path, data, info), nil
 		}
 	}
 	fillBufferMeta(path, buffer.FromBytes(path, data), reg, info)
-	return info, nil
+	return opts.runEnrichers(path, data, info), nil
 }
 
-func extractFromDisk(path string, reg *lang.Registry) (*Info, error) {
+func extractFromDisk(path string, reg *lang.Registry, opts ExtractOptions) (*Info, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -141,10 +172,10 @@ func extractFromDisk(path string, reg *lang.Registry) (*Info, error) {
 		}
 		defer f.Close()
 
-		if archive.IsISOAt(f) {
+		if opts.enabled("archive") && archive.IsISOAt(f) {
 			if listing, err := archive.OpenISO(path); err == nil {
 				defer listing.Close()
-				return isoMetaInfo(path, fileSize, modTime, listing), nil
+				return opts.runEnrichers(path, nil, isoMetaInfo(path, fileSize, modTime, listing)), nil
 			}
 		}
 
@@ -152,50 +183,56 @@ func extractFromDisk(path string, reg *lang.Registry) (*Info, error) {
 		hn, _ := f.ReadAt(headBuf[:], 0)
 		head := headBuf[:hn]
 
-		if torrent.Sniff(path, head) {
+		if opts.enabled("torrent") && torrent.Sniff(path, head) {
 			raw, err := io.ReadAll(io.LimitReader(f, maxTorrentRead))
 			if err == nil {
 				if ti, err := torrent.Parse(raw); err == nil {
 					fillTorrentMeta(info, ti)
-					return info, nil
+					return opts.runEnrichers(path, head, info), nil
 				}
 			}
 		}
-		if pdfview.Sniff(head) {
+		if opts.enabled("pdf") && pdfview.Sniff(head) {
 			if doc, err := pdfview.ParseReaderAt(path, f, fileSize, false); err == nil {
-				pdfview.EnrichFromPoppler(path, doc)
+				if opts.enabled("pdf_visual") {
+					pdfview.EnrichFromPoppler(path, doc)
+				}
 				fillPDFMeta(info, doc)
-				return info, nil
+				return opts.runEnrichers(path, head, info), nil
 			}
 		}
-		if _, ok := audio.SniffFormat(path, head); ok {
-			if ai, err := audio.ParseReaderAt(path, f, fileSize); err == nil {
-				fillAudioMeta(info, ai)
-				return info, nil
+		if opts.enabled("audio") {
+			if _, ok := audio.SniffFormat(path, head); ok {
+				if ai, err := audio.ParseReaderAt(path, f, fileSize); err == nil {
+					fillAudioMeta(info, ai)
+					return opts.runEnrichers(path, head, info), nil
+				}
 			}
 		}
-		if imgFmt, ok := imageview.SniffFormat(head); ok {
-			info.Format = imgFmt
-			limit := int64(maxJPEGHeaderRead)
-			if imgFmt == "PNG" {
-				limit = maxPNGMetaRead
-			}
-			if raw, err := io.ReadAll(io.LimitReader(f, limit)); err == nil {
-				extractImageMeta(imgFmt, raw, info)
-				return info, nil
+		if opts.enabled("image") {
+			if imgFmt, ok := imageview.SniffFormat(head); ok {
+				info.Format = imgFmt
+				limit := int64(maxJPEGHeaderRead)
+				if imgFmt == "PNG" {
+					limit = maxPNGMetaRead
+				}
+				if raw, err := io.ReadAll(io.LimitReader(f, limit)); err == nil {
+					extractImageMeta(imgFmt, raw, info, opts.enabled("exif_meta"))
+					return opts.runEnrichers(path, head, info), nil
+				}
 			}
 		}
-		if epub.Sniff(path, head) {
+		if opts.enabled("epub") && epub.Sniff(path, head) {
 			if book, err := epub.ParseReaderAt(path, f, fileSize, false); err == nil {
 				fillEPUBMeta(info, book)
-				return info, nil
+				return opts.runEnrichers(path, head, info), nil
 			}
 		}
-		if archive.IsZip(head) {
+		if opts.enabled("archive") && archive.IsZip(head) {
 			if listing, err := archive.Open(path); err == nil {
 				defer listing.Close()
 				fillZipMeta(info, listing)
-				return info, nil
+				return opts.runEnrichers(path, head, info), nil
 			}
 		}
 	}
@@ -209,7 +246,11 @@ func extractFromDisk(path string, reg *lang.Registry) (*Info, error) {
 		info.FileSize = buf.Size()
 	}
 	fillBufferMeta(path, buf, reg, info)
-	return info, nil
+	var firstHead []byte
+	if buf.LineCount() > 0 {
+		firstHead = buf.Line(0)
+	}
+	return opts.runEnrichers(path, firstHead, info), nil
 }
 
 func extractDirMeta(path, modTime string) (*Info, error) {
@@ -363,9 +404,12 @@ func fillBufferMeta(path string, buf *buffer.Buffer, reg *lang.Registry, info *I
 	info.Properties["line_endings"] = buf.LineEnding()
 }
 
-func extractImageMeta(imgFmt string, data []byte, info *Info) {
+func extractImageMeta(imgFmt string, data []byte, info *Info, parseExif bool) {
 	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 		info.Properties["dimensions"] = fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
+	}
+	if !parseExif {
+		return
 	}
 	switch imgFmt {
 	case "PNG":

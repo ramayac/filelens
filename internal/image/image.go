@@ -239,12 +239,21 @@ func DecodeSafe(data []byte) (image.Image, string, error) {
 	return image.Decode(bytes.NewReader(data))
 }
 
+// ExtraKey configures an opt-in shortcut contributed by an enabled plugin to RunViewer.
+type ExtraKey struct {
+	Key      rune
+	Hint     string
+	HelpLine string
+	OnPress  func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
+}
+
 // ViewerSpec configures the shared Kitty/half-block visual viewer loop used by
 // standalone images, EPUB covers, and visual PDF pages.
 type ViewerSpec struct {
 	Path         string
 	HelpTitle    string
 	HelpLines    []string
+	ExtraKeys    []ExtraKey
 	UpIsParent   bool
 	MultiFile    bool
 	InitialErr   nav.BrowseAction
@@ -335,14 +344,32 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 				return act, nil
 			}
 			if ev.Kind == term.KeyRune {
-				switch ev.Rune {
-				case '?':
-					showHelp = true
-				case 'y':
-					_ = term.CopyOSC52(tty.Out(), spec.Path)
-					statusMsg = "copied path: " + filepath.Base(spec.Path)
-				case 'z':
-					scaleMode = (scaleMode + 1) % 3
+				handledExtra := false
+				for _, ek := range spec.ExtraKeys {
+					if ek.Key == ev.Rune && ek.OnPress != nil {
+						act, exit, msg, err := ek.OnPress(tty)
+						if err != nil {
+							statusMsg = "error: " + err.Error()
+						} else if msg != "" {
+							statusMsg = msg
+						}
+						if exit {
+							return act, nil
+						}
+						handledExtra = true
+						break
+					}
+				}
+				if !handledExtra {
+					switch ev.Rune {
+					case '?':
+						showHelp = true
+					case 'y':
+						_ = term.CopyOSC52(tty.Out(), spec.Path)
+						statusMsg = "copied path: " + filepath.Base(spec.Path)
+					case 'z':
+						scaleMode = (scaleMode + 1) % 3
+					}
 				}
 			}
 			if spec.OnKey != nil {
@@ -359,6 +386,11 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 
 // Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
 func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
+	return RunWithExtras(tty, name, data, metaLines, cfg, multiFile, nil)
+}
+
+// RunWithExtras displays an image interactively with optional plugin-contributed ExtraKeys.
+func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
 	img, format, err := DecodeSafe(data)
 	if err != nil {
 		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
@@ -379,15 +411,29 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		"← / →            Prev / next sibling (Browse Mode)",
 		"Home / u         Parent folder (Browse Mode)",
 	}
+	for _, ek := range extraKeys {
+		if ek.HelpLine != "" {
+			helpLines = append(helpLines, ek.HelpLine)
+		}
+	}
 	if multiFile {
 		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
 	}
+	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
 	helpLines = append(helpLines, "q / Esc          Quit")
+
+	var extraHints string
+	for _, ek := range extraKeys {
+		if ek.Hint != "" {
+			extraHints += "  " + ek.Hint
+		}
+	}
 
 	return RunViewer(tty, cfg, ViewerSpec{
 		Path:       name,
 		HelpTitle:  "Image Viewer Help",
 		HelpLines:  helpLines,
+		ExtraKeys:  extraKeys,
 		UpIsParent: true,
 		MultiFile:  multiFile,
 		InitialErr: nav.BrowseQuit,
@@ -404,9 +450,9 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 			} else {
 				WriteFrameCached(dst, img, kittyB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
 			}
-			hints := "?:help  z:size  m:meta  y:copy  +/-:zoom  q:quit"
+			hints := "?:help  z:size  m:meta  y:copy" + extraHints + "  +/-:zoom  q:quit"
 			if cfg.Browse {
-				hints = "?:help  ◀/▶:sibling  Home/u:dir  z:size  m:meta  y:copy  q:quit"
+				hints = "?:help  ◀/▶:sibling  Home/u:dir  z:size  m:meta  y:copy" + extraHints + "  q:quit"
 			}
 			if multiFile {
 				hints = "{/}:file  " + hints

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,17 +8,16 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/ramayac/filelens/internal/archive"
-	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/fsnav"
 	"github.com/ramayac/filelens/internal/guard"
-	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/all"
 	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/pager"
+	"github.com/ramayac/filelens/internal/plugin"
+	"github.com/ramayac/filelens/internal/plugin/builtins"
 	"github.com/ramayac/filelens/internal/term"
 	"github.com/ramayac/filelens/internal/upgrade"
 )
@@ -66,6 +64,33 @@ func run(args []string) int {
 		return 0
 	}
 
+	host := builtins.NewDefaultHost()
+	cfgPath := plugin.ResolveConfigPath(os.Getenv)
+	fileConfigs, err := plugin.LoadFileConfigs(cfgPath, host)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+		return 2
+	}
+	if err := host.Sync(fileConfigs, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+		return 2
+	}
+
+	if cfg.ListPlugins {
+		if cfg.JSONOutput {
+			if err := plugin.FormatListJSON(os.Stdout, host.Infos(), cfgPath); err != nil {
+				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		if err := plugin.FormatListTable(os.Stdout, host.Infos(), cfgPath, cfg.NoColor); err != nil {
+			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	reg := all.DefaultRegistry()
 	guard.ApplyMemoryLimit(os.Getenv)
 
@@ -77,7 +102,7 @@ func run(args []string) int {
 		if len(cfg.Files) == 0 && stdinIsTTY {
 			cfg.Files = []string{"."}
 		}
-		return runMetaMode(cfg, reg)
+		return runMetaMode(cfg, reg, host)
 	}
 
 	// 2. Non-interactive Cat / Pane mode (piped stdout, --cat, or --lines M-N)
@@ -86,7 +111,7 @@ func run(args []string) int {
 			fmt.Fprint(os.Stderr, config.UsageText(version))
 			return 2
 		}
-		return runNonInteractive(cfg, reg)
+		return runNonInteractive(cfg, reg, host)
 	}
 
 	// Bare `fl` in an interactive terminal opens the read-only directory browser on "."
@@ -115,16 +140,25 @@ func run(args []string) int {
 		// Piped stdin -> interactive pager with /dev/tty keyboard
 		buf := buffer.FromReaderAsync("stdin", os.Stdin)
 		defer buf.Close()
-		p := pager.New(buf, lang.Plain{}, cfg, pager.Options{})
-		if _, err := p.Run(tty); err != nil {
-			tty.Restore()
-			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
-			return 1
+		topLine := 0
+		for {
+			p := pager.New(buf, lang.Plain{}, cfg, pager.Options{StartLine: topLine})
+			res, err := p.Run(tty)
+			if err != nil {
+				tty.Restore()
+				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+				return 1
+			}
+			if res.Action == pager.ActionOpenPlugins {
+				topLine = res.TopLine
+				_, _ = plugin.RunDrawer(tty, host, cfgPath, cfg)
+				continue
+			}
+			return 0
 		}
-		return 0
 	}
 
-	if err := runInteractive(tty, cfg.Files, cfg, reg); err != nil {
+	if err := runInteractive(tty, cfg.Files, cfg, reg, host, cfgPath); err != nil {
 		tty.Restore()
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 		return 1
@@ -132,7 +166,8 @@ func run(args []string) int {
 	return 0
 }
 
-func runMetaMode(cfg config.Config, reg *lang.Registry) int {
+func runMetaMode(cfg config.Config, reg *lang.Registry, host *plugin.Host) int {
+	opts := host.MetaExtractOptions()
 	var infos []*meta.Info
 	if len(cfg.Files) == 0 {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))
@@ -140,7 +175,7 @@ func runMetaMode(cfg config.Config, reg *lang.Registry) int {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
 		}
-		info, err := meta.Extract("stdin", data, reg)
+		info, err := meta.ExtractWithOptions("stdin", data, reg, opts)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 			return 1
@@ -148,7 +183,7 @@ func runMetaMode(cfg config.Config, reg *lang.Registry) int {
 		infos = append(infos, info)
 	} else {
 		for _, f := range cfg.Files {
-			info, err := meta.Extract(f, nil, reg)
+			info, err := meta.ExtractWithOptions(f, nil, reg, opts)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 				return 1
@@ -176,7 +211,7 @@ func runMetaMode(cfg config.Config, reg *lang.Registry) int {
 	return 0
 }
 
-func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
+func runNonInteractive(cfg config.Config, reg *lang.Registry, host *plugin.Host) int {
 	if len(cfg.Files) == 0 {
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))
 		if err != nil {
@@ -184,10 +219,11 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			return 1
 		}
 		buf, language := prepareTextOrHex("stdin", buffer.FromBytes("stdin", raw), reg)
-		return emitBuffer(buf, language, cfg)
+		return emitBuffer(buf, language, cfg, host)
 	}
 
 	multi := len(cfg.Files) > 1
+	env := plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}
 	for idx, path := range cfg.Files {
 		if multi {
 			if idx > 0 {
@@ -215,45 +251,17 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			return 1
 		}
 
-		if listing, isArch, err := openArchiveDisk(path, head); isArch {
+		target := plugin.Target{
+			Name:     path,
+			DiskPath: path,
+			Head:     head,
+			Size:     fi.Size(),
+			Regular:  fi.Mode().IsRegular(),
+		}
+		if handled, err := host.RenderCat(os.Stdout, target, env); handled {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 				return 1
-			}
-			if cfg.Pane.Enabled {
-				var ab bytes.Buffer
-				_ = archive.RenderCat(&ab, listing, cfg.NoColor)
-				_ = listing.Close()
-				lineCfg := cfg
-				lineCfg.LineNumbers = false
-				if code := emitBuffer(buffer.FromBytes(path, ab.Bytes()), lang.Plain{}, lineCfg); code != 0 {
-					return code
-				}
-				continue
-			}
-			_ = archive.RenderCat(os.Stdout, listing, cfg.NoColor)
-			_ = listing.Close()
-			continue
-		}
-
-		_, isAudio := audio.SniffFormat(path, head)
-		_, isImage := imageview.SniffFormat(head)
-		if isAudio || isImage {
-			if info, err := meta.Extract(path, nil, reg); err == nil {
-				_ = meta.FormatTable(os.Stdout, info, cfg.NoColor)
-				continue
-			}
-		}
-
-		if doc, err := loadDocumentDisk(path, head, fi, cfg.Debug, reg); err == nil && doc != nil {
-			docCfg := cfg
-			if doc.epubBook != nil && !cfg.Pane.Enabled {
-				docCfg.LineNumbers = false
-			}
-			code := emitBuffer(doc.viewBuf, doc.language, docCfg)
-			_ = doc.origBuf.Close()
-			if code != 0 {
-				return code
 			}
 			continue
 		}
@@ -264,7 +272,7 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 			return 1
 		}
 		viewBuf, language := prepareTextOrHex(buf.Name(), buf, reg)
-		code := emitBuffer(viewBuf, language, cfg)
+		code := emitBuffer(viewBuf, language, cfg, host)
 		_ = buf.Close()
 		if code != 0 {
 			return code
@@ -273,16 +281,8 @@ func runNonInteractive(cfg config.Config, reg *lang.Registry) int {
 	return 0
 }
 
-func emitBuffer(buf *buffer.Buffer, language lang.Language, cfg config.Config) int {
-	buf, _ = pager.ApplyAutoTransform(buf, language, cfg)
-
-	var err error
-	if cfg.Pane.Enabled {
-		err = pager.RenderRange(os.Stdout, buf, language, cfg, cfg.Pane.Start, cfg.Pane.End)
-	} else {
-		err = pager.RenderCat(os.Stdout, buf, language, cfg)
-	}
-	if err != nil {
+func emitBuffer(buf *buffer.Buffer, language lang.Language, cfg config.Config, host *plugin.Host) int {
+	if err := builtins.EmitBuffer(os.Stdout, buf, language, cfg, host); err != nil {
 		fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
 		return 1
 	}

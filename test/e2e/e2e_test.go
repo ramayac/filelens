@@ -56,9 +56,15 @@ type ptySession struct {
 
 func startPTY(t *testing.T, args ...string) *ptySession {
 	t.Helper()
+	return startPTYWithEnv(t, []string{"XDG_CONFIG_HOME=" + t.TempDir()}, args...)
+}
+
+func startPTYWithEnv(t *testing.T, extraEnv []string, args ...string) *ptySession {
+	t.Helper()
 	bin := buildBinary(t)
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatalf("pty.StartWithSize: %v", err)
@@ -710,4 +716,95 @@ func TestE2EDirectoryModesBareCLIAndMultiFileStepping(t *testing.T) {
 	ms.waitFor("01_pic.png", 2*time.Second)
 	ms.send("q")
 	ms.waitExit(2 * time.Second)
+}
+
+func TestE2EPluginSystemDrawerPersistenceAndCLIOverrides(t *testing.T) {
+	bin := buildBinary(t)
+	xdgDir := t.TempDir()
+	workDir := t.TempDir()
+	xdgEnv := []string{"XDG_CONFIG_HOME=" + xdgDir}
+
+	// 1. --list-plugins --json reports built-in plugins and XDG config.json path
+	lpCmd := exec.Command(bin, "--list-plugins", "--json")
+	lpCmd.Env = append(os.Environ(), xdgEnv...)
+	lpOut, err := lpCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--list-plugins --json failed: %v\n%s", err, lpOut)
+	}
+	var report struct {
+		ConfigPath string `json:"config_path"`
+		Plugins    []struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(lpOut, &report); err != nil {
+		t.Fatalf("unmarshal --list-plugins --json: %v\n%s", err, lpOut)
+	}
+	wantCfgPath := filepath.Join(xdgDir, "filelens", "config.json")
+	if report.ConfigPath != wantCfgPath || len(report.Plugins) < 10 {
+		t.Fatalf("unexpected --list-plugins report: path=%q count=%d", report.ConfigPath, len(report.Plugins))
+	}
+
+	// 2. Interactive 'P' Plugins drawer: toggle csv_table OFF, verify live re-render and 0600 config.json persistence
+	csvPath := filepath.Join(workDir, "metrics.csv")
+	if err := os.WriteFile(csvPath, []byte("service,latency\napi,12\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := startPTYWithEnv(t, xdgEnv, "--no-color", csvPath)
+	// Initially csv_table is enabled -> renders Unicode box-drawing table
+	s1.waitFor("┌", 2*time.Second)
+
+	// Press 'P' to open Plugins & Mods drawer
+	s1.send("P")
+	s1.waitFor("FileLens Plugins & Mods", 2*time.Second)
+	s1.waitFor("csv_table", 2*time.Second)
+
+	// Step down past the 6 Format Inspectors to csv_table (7th selectable plugin, index 6)
+	s1.send("jjjjjj")
+	s1.waitFor("> [x] csv_table", 2*time.Second)
+
+	// Toggle csv_table off with Space and verify save confirmation
+	s1.send(" ")
+	s1.waitFor("csv_table disabled (saved to", 2*time.Second)
+	s1.waitFor("> [ ] csv_table", 2*time.Second)
+
+	// Close drawer with Esc -> pager immediately re-renders raw CSV without box borders
+	s1.send("\x1b")
+	s1.waitFor("service,latency", 2*time.Second)
+	s1.send("q")
+	s1.waitExit(2 * time.Second)
+
+	// Verify ~/.config/filelens/config.json exists with 0600 mode and csv_table.enabled == false
+	fi, err := os.Stat(wantCfgPath)
+	if err != nil {
+		t.Fatalf("expected persisted config.json at %s: %v", wantCfgPath, err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("expected 0600 config.json permissions, got %04o", fi.Mode().Perm())
+	}
+	rawCfg, err := os.ReadFile(wantCfgPath)
+	if err != nil || !strings.Contains(string(rawCfg), `"csv_table"`) || !strings.Contains(string(rawCfg), `"enabled": false`) {
+		t.Fatalf("unexpected persisted config.json:\n%s", rawCfg)
+	}
+
+	// 3. Re-launch fresh process with same XDG_CONFIG_HOME -> csv_table remains disabled!
+	catCmd := exec.Command(bin, "--no-color", "--cat", csvPath)
+	catCmd.Env = append(os.Environ(), xdgEnv...)
+	catOut, err := catCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--cat after persisted disable failed: %v\n%s", err, catOut)
+	}
+	if strings.Contains(string(catOut), "┌") || !strings.Contains(string(catOut), "service,latency") {
+		t.Fatalf("expected persisted csv_table=false in fresh process, got:\n%s", catOut)
+	}
+
+	// 4. --plugins csv_table CLI flag overrides persisted config.json
+	overrideCmd := exec.Command(bin, "--no-color", "--plugins", "csv_table", "--cat", csvPath)
+	overrideCmd.Env = append(os.Environ(), xdgEnv...)
+	overrideOut, err := overrideCmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(overrideOut), "┌") {
+		t.Fatalf("expected --plugins csv_table to override config.json, err=%v out=\n%s", err, overrideOut)
+	}
 }

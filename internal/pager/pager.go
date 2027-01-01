@@ -32,13 +32,31 @@ const (
 	ActionNextSibling
 	ActionOpenParentDir
 	ActionToggleVisual
+	ActionOpenPlugins
+	ActionPluginKey
 )
 
-// Result carries the exit Action and any follow-link target or current scroll position.
+// Result carries the exit Action and any follow-link target, plugin key, or current scroll position.
 type Result struct {
-	Action  Action
-	Link    lang.Link
-	TopLine int
+	Action    Action
+	Link      lang.Link
+	PluginKey rune
+	TopLine   int
+}
+
+// TransformSpec defines a key-toggled buffer transformation contributed by an enabled plugin.
+type TransformSpec struct {
+	Key       rune
+	Label     string
+	AutoApply bool
+	Transform func(src []byte) ([]byte, error)
+}
+
+// ExtraAction defines an extra keybinding contributed to the pager by an enabled plugin.
+type ExtraAction struct {
+	Key      rune
+	Hint     string
+	HelpLine string
 }
 
 type inputMode uint8
@@ -70,6 +88,9 @@ type Pager struct {
 	showHelp        bool
 	copyOut         io.Writer
 	transformed     bool
+	transforms      []TransformSpec
+	activeTransform int // index into transforms, -1 when none
+	extraActions    []ExtraAction
 	visibleLinks    []lang.Link
 	visibleLinkRows []int // parallel to visibleLinks: 0-based screen row
 	focusedLink     int   // index into visibleLinks, -1 when none
@@ -85,14 +106,17 @@ type Pager struct {
 
 // Options configures an interactive Pager session.
 type Options struct {
-	StartLine     int
-	CanBack       bool
-	CanForward    bool
-	MultiFile     bool
-	AllowVisual   bool
-	SiblingBadge  string
-	FileBadge     string
-	InitialStatus string
+	StartLine            int
+	CanBack              bool
+	CanForward           bool
+	MultiFile            bool
+	AllowVisual          bool
+	TransformsConfigured bool
+	Transforms           []TransformSpec
+	ExtraActions         []ExtraAction
+	SiblingBadge         string
+	FileBadge            string
+	InitialStatus        string
 }
 
 // ShouldAutoTransform reports whether tr should be applied automatically on file open
@@ -115,26 +139,65 @@ func ApplyAutoTransform(buf *buffer.Buffer, language lang.Language, cfg config.C
 	return buffer.FromBytes(buf.Name(), out), true
 }
 
+// ApplyTransformSpecs applies the first auto-enabled TransformSpec when buf fits within
+// guard.MaxTransformBytes (16 MiB), returning the transformed buffer and active index (-1 if none).
+func ApplyTransformSpecs(buf *buffer.Buffer, specs []TransformSpec) (*buffer.Buffer, int) {
+	if buf.Size() > guard.MaxTransformBytes {
+		return buf, -1
+	}
+	for i, sp := range specs {
+		if !sp.AutoApply || sp.Transform == nil {
+			continue
+		}
+		out, err := sp.Transform(buf.Bytes())
+		if err != nil {
+			continue
+		}
+		return buffer.FromBytes(buf.Name(), out), i
+	}
+	return buf, -1
+}
+
+func defaultTransformsForLang(language lang.Language, cfg config.Config) []TransformSpec {
+	tr, ok := language.(lang.Transformer)
+	if !ok {
+		return nil
+	}
+	return []TransformSpec{{
+		Key:       tr.ToggleKey(),
+		Label:     tr.ToggleLabel(),
+		AutoApply: ShouldAutoTransform(cfg, tr),
+		Transform: tr.Transform,
+	}}
+}
+
 // New creates a Pager for buf and language.
 func New(buf *buffer.Buffer, language lang.Language, cfg config.Config, opts Options) *Pager {
-	viewBuf, transformed := ApplyAutoTransform(buf, language, cfg)
+	specs := opts.Transforms
+	if !opts.TransformsConfigured {
+		specs = defaultTransformsForLang(language, cfg)
+	}
+	viewBuf, activeIdx := ApplyTransformSpecs(buf, specs)
 	return &Pager{
-		origBuf:      buf,
-		buf:          viewBuf,
-		lang:         language,
-		cfg:          cfg,
-		theme:        lang.GetTheme(cfg.Theme),
-		cache:        lang.NewCache(language),
-		topLine:      opts.StartLine,
-		focusedLink:  -1,
-		transformed:  transformed,
-		canBack:      opts.CanBack,
-		canForward:   opts.CanForward,
-		multiFile:    opts.MultiFile,
-		allowVisual:  opts.AllowVisual,
-		siblingBadge: opts.SiblingBadge,
-		fileBadge:    opts.FileBadge,
-		statusMsg:    opts.InitialStatus,
+		origBuf:         buf,
+		buf:             viewBuf,
+		lang:            language,
+		cfg:             cfg,
+		theme:           lang.GetTheme(cfg.Theme),
+		cache:           lang.NewCache(language),
+		topLine:         opts.StartLine,
+		focusedLink:     -1,
+		transformed:     activeIdx >= 0,
+		transforms:      specs,
+		activeTransform: activeIdx,
+		extraActions:    opts.ExtraActions,
+		canBack:         opts.CanBack,
+		canForward:      opts.CanForward,
+		multiFile:       opts.MultiFile,
+		allowVisual:     opts.AllowVisual,
+		siblingBadge:    opts.SiblingBadge,
+		fileBadge:       opts.FileBadge,
+		statusMsg:       opts.InitialStatus,
 	}
 }
 
@@ -317,9 +380,9 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 		if p.buf.Gzipped() {
 			name += " [gz]"
 		}
-		if p.transformed {
-			if tr, ok := p.lang.(lang.Transformer); ok {
-				name += " [" + tr.ToggleLabel() + "]"
+		if p.activeTransform >= 0 && p.activeTransform < len(p.transforms) {
+			if lbl := p.transforms[p.activeTransform].Label; lbl != "" {
+				name += " [" + lbl + "]"
 			}
 		}
 		if p.filterQuery != "" {
@@ -365,6 +428,11 @@ func (p *Pager) renderStatusBar(dst *bytes.Buffer, w, bodyH int) {
 			hints := " ?:help"
 			if p.allowVisual {
 				hints += " v:visual"
+			}
+			for _, ea := range p.extraActions {
+				if ea.Hint != "" && !(p.allowVisual && ea.Key == 'v') {
+					hints += " " + ea.Hint
+				}
 			}
 			if len(p.visibleLinks) > 0 {
 				hints += " Tab:links"
@@ -692,17 +760,21 @@ func (p *Pager) handleKey(ev term.KeyEvent, bodyH int) (Result, bool) {
 			if p.cfg.Browse {
 				return Result{Action: ActionOpenParentDir, TopLine: p.topLine}, true
 			}
+		case 'P':
+			return Result{Action: ActionOpenPlugins, TopLine: p.topLine}, true
 		case 'v':
 			if p.allowVisual {
 				return Result{Action: ActionToggleVisual, TopLine: p.topLine}, true
 			}
-			if tr, ok := p.lang.(lang.Transformer); ok && tr.ToggleKey() == 'v' {
-				p.toggleTransform()
+			if p.hasExtraAction('v') {
+				return Result{Action: ActionPluginKey, PluginKey: 'v', TopLine: p.topLine}, true
 			}
+			p.tryToggleTransform('v')
 		default:
-			if tr, ok := p.lang.(lang.Transformer); ok && ev.Rune == tr.ToggleKey() {
-				p.toggleTransform()
+			if p.hasExtraAction(ev.Rune) {
+				return Result{Action: ActionPluginKey, PluginKey: ev.Rune, TopLine: p.topLine}, true
 			}
+			p.tryToggleTransform(ev.Rune)
 		}
 	}
 	p.clampTop(bodyH)
@@ -736,33 +808,55 @@ func (p *Pager) linkAtRow(mouseY int) (lang.Link, bool) {
 	return lang.Link{}, false
 }
 
-func (p *Pager) toggleTransform() {
+func (p *Pager) hasExtraAction(key rune) bool {
+	for _, ea := range p.extraActions {
+		if ea.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pager) tryToggleTransform(key rune) bool {
+	for i, sp := range p.transforms {
+		if sp.Key == key {
+			p.toggleTransformIndex(i)
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pager) toggleTransformIndex(idx int) {
 	p.focusedLink = -1
-	if p.transformed {
+	if p.activeTransform == idx {
 		p.buf = p.origBuf
+		p.activeTransform = -1
 		p.transformed = false
 		p.cache.Reset(p.lang)
 		p.rebuildFilter()
+		p.rebuildMatches()
 		return
 	}
-	p.applyTransform()
+	p.applyTransformIndex(idx)
 }
 
-func (p *Pager) applyTransform() {
-	tr, ok := p.lang.(lang.Transformer)
-	if !ok {
+func (p *Pager) applyTransformIndex(idx int) {
+	if idx < 0 || idx >= len(p.transforms) || p.transforms[idx].Transform == nil {
 		return
 	}
+	sp := p.transforms[idx]
 	if p.origBuf.Size() > guard.MaxTransformBytes {
 		p.statusMsg = fmt.Sprintf("transform skipped: file exceeds %d MiB limit", guard.MaxTransformBytes/(1024*1024))
 		return
 	}
-	out, err := tr.Transform(p.origBuf.Bytes())
+	out, err := sp.Transform(p.origBuf.Bytes())
 	if err != nil {
 		p.statusMsg = "transform error: " + err.Error()
 		return
 	}
 	p.buf = buffer.FromBytes(p.origBuf.Name(), out)
+	p.activeTransform = idx
 	p.transformed = true
 	p.cache.Reset(p.lang)
 	p.rebuildFilter()
@@ -842,11 +936,16 @@ func pagerHelpLines(p *Pager) []string {
 		"Enter            Open local link or copy URL (OSC 52)",
 		"Home / Ctrl-O    Back or open parent folder",
 	}
-	if tr, ok := p.lang.(lang.Transformer); ok {
-		lines = append(lines, fmt.Sprintf("%c                Toggle %s", tr.ToggleKey(), tr.ToggleLabel()))
+	for _, sp := range p.transforms {
+		lines = append(lines, fmt.Sprintf("%c                Toggle %s", sp.Key, sp.Label))
 	}
 	if p.allowVisual {
 		lines = append(lines, "v                Visual page / cover view")
+	}
+	for _, ea := range p.extraActions {
+		if ea.HelpLine != "" && !(p.allowVisual && ea.Key == 'v') {
+			lines = append(lines, ea.HelpLine)
+		}
 	}
 	if p.multiFile {
 		lines = append(lines, "{ / }            Prev / next CLI file")
@@ -854,6 +953,7 @@ func pagerHelpLines(p *Pager) []string {
 	if p.cfg.Browse {
 		lines = append(lines, "← / →  Home / u  Prev/next sibling / parent dir")
 	}
+	lines = append(lines, "P                Open Plugins & Mods drawer")
 	lines = append(lines, "q                Quit")
 	return lines
 }
@@ -920,8 +1020,8 @@ func (p *Pager) reloadFromDisk(bodyH int) {
 		return
 	}
 	p.cache.Reset(p.lang)
-	if p.transformed {
-		p.applyTransform()
+	if p.activeTransform >= 0 {
+		p.applyTransformIndex(p.activeTransform)
 	}
 	if p.filterQuery != "" {
 		p.rebuildFilter()

@@ -8,6 +8,7 @@ sources:
   - file: internal/pager/pager.go
   - file: internal/fsnav/fsnav.go
   - file: internal/term/overlay.go
+  - file: internal/plugin/drawer.go
 tags:
   - navigation
   - ui
@@ -80,3 +81,4 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `c` | Toggle CP437 decoding for `.nfo` files |
 | `m` | Toggle EXIF/PNG metadata in image viewer |
 | `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |
+| `P` | Open Plugins & Mods drawer (`Space` toggles & saves `config.json`, `y` copies `FILELENS_PLUGINS`) |
