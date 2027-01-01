@@ -28,6 +28,14 @@ type Config struct {
 	MetaOnly           bool
 	JSONOutput         bool
 	CatMode            bool
+	Graph              bool
+	GraphDepth         int
+	GraphDepthSet      bool
+	GraphPeek          int
+	GraphPeekBytes     int
+	GraphAll           bool
+	GraphMaxNodes      int
+	GraphMaxBytes      int
 	Pane               LineRange
 	LineNumbers        bool
 	Wrap               bool
@@ -57,12 +65,16 @@ type Config struct {
 // Default returns sensible defaults before env/flag overrides.
 func Default() Config {
 	return Config{
-		LineNumbers: true,
-		Wrap:        false,
-		CSVTable:    true,
-		Theme:       "dark",
-		Icons:       "auto",
-		TabSize:     4,
+		LineNumbers:    true,
+		Wrap:           false,
+		CSVTable:       true,
+		Theme:          "dark",
+		Icons:          "auto",
+		TabSize:        4,
+		GraphDepth:     4,
+		GraphPeekBytes: 2048,
+		GraphMaxNodes:  10000,
+		GraphMaxBytes:  16 * 1024 * 1024,
 	}
 }
 
@@ -118,6 +130,35 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if v := parseBoolEnv(getenv("FILELENS_OCR")); v != nil {
 		cfg.OCR = *v
 	}
+	if v := parseBoolEnv(getenv("FILELENS_GRAPH")); v != nil {
+		cfg.Graph = *v
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_GRAPH_DEPTH")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.GraphDepth = n
+			cfg.GraphDepthSet = true
+		}
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_GRAPH_PEEK")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.GraphPeek = n
+		}
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_GRAPH_PEEK_BYTES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.GraphPeekBytes = n
+		}
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_GRAPH_MAX_NODES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.GraphMaxNodes = n
+		}
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_GRAPH_MAX_BYTES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.GraphMaxBytes = n
+		}
+	}
 	if v := strings.TrimSpace(getenv("FILELENS_PICGREP")); v != "" {
 		cfg.PicgrepBin = v
 	}
@@ -141,6 +182,14 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.MetaOnly, "meta", cfg.MetaOnly, "metadata-only mode")
 	fs.BoolVar(&cfg.JSONOutput, "json", cfg.JSONOutput, "JSON output (with -m/--meta)")
 	fs.BoolVar(&cfg.CatMode, "cat", cfg.CatMode, "cat mode (print and exit)")
+	fs.BoolVar(&cfg.Graph, "graph", cfg.Graph, "emit directory graph as JSON and exit")
+	fs.IntVar(&cfg.GraphDepth, "depth", cfg.GraphDepth, "with --graph, max directory depth (0 = unlimited)")
+	fs.IntVar(&cfg.GraphPeek, "peek", cfg.GraphPeek, "with --graph, leading UTF-8 lines per text file")
+	fs.IntVar(&cfg.GraphPeekBytes, "peek-bytes", cfg.GraphPeekBytes, "with --graph, max peek bytes per file")
+	fs.BoolVar(&cfg.GraphAll, "a", cfg.GraphAll, "with --graph, include hidden dotfiles and dot-directories")
+	fs.BoolVar(&cfg.GraphAll, "all", cfg.GraphAll, "with --graph, include hidden dotfiles and dot-directories")
+	fs.IntVar(&cfg.GraphMaxNodes, "max-nodes", cfg.GraphMaxNodes, "with --graph, max nodes before truncating")
+	fs.IntVar(&cfg.GraphMaxBytes, "max-bytes", cfg.GraphMaxBytes, "with --graph, max total embedded peek bytes")
 	fs.StringVar(&linesSpec, "lines", "", "pane mode line range M-N (1-based inclusive)")
 	fs.BoolVar(&cfg.LineNumbers, "n", cfg.LineNumbers, "show line numbers")
 	fs.BoolVar(&cfg.LineNumbers, "line-numbers", cfg.LineNumbers, "show line numbers")
@@ -181,6 +230,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 			cfg.CSVTableSet = true
 		case "mask-secrets":
 			cfg.MaskSecretsSet = true
+		case "depth":
+			cfg.GraphDepthSet = true
 		}
 	})
 	if strings.TrimSpace(pluginsSpec) != "" {
@@ -196,6 +247,21 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.TabSize < 1 || cfg.TabSize > 16 {
 		return cfg, fmt.Errorf("invalid --tabsize %d: must be between 1 and 16", cfg.TabSize)
+	}
+	if cfg.GraphDepth < 0 {
+		return cfg, fmt.Errorf("invalid --depth %d: must be >= 0", cfg.GraphDepth)
+	}
+	if cfg.GraphPeek < 0 {
+		return cfg, fmt.Errorf("invalid --peek %d: must be >= 0", cfg.GraphPeek)
+	}
+	if cfg.GraphPeekBytes < 1 {
+		return cfg, fmt.Errorf("invalid --peek-bytes %d: must be >= 1", cfg.GraphPeekBytes)
+	}
+	if cfg.GraphMaxNodes < 1 {
+		return cfg, fmt.Errorf("invalid --max-nodes %d: must be >= 1", cfg.GraphMaxNodes)
+	}
+	if cfg.GraphMaxBytes < 1 {
+		return cfg, fmt.Errorf("invalid --max-bytes %d: must be >= 1", cfg.GraphMaxBytes)
 	}
 	cfg.Theme = strings.ToLower(strings.TrimSpace(cfg.Theme))
 	switch cfg.Theme {
@@ -224,7 +290,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		cfg.Pane = lr
 	}
 
-	if cfg.JSONOutput && !cfg.MetaOnly && !cfg.Upgrade && !cfg.ListPlugins {
+	if cfg.JSONOutput && !cfg.MetaOnly && !cfg.Upgrade && !cfg.ListPlugins && !cfg.Graph {
 		cfg.MetaOnly = true
 	}
 
@@ -324,11 +390,18 @@ Modes:
   -m, --meta         Print unified metadata summary and exit
   --json             Print metadata as JSON (implies -m)
   --cat              Print highlighted content to stdout and exit
+  --graph            Print read-only directory graph as JSON and exit
   --lines M-N        Pane mode: print 1-based line range M-N and exit
   --list-plugins     List registered plugins and config state, then exit
 
 Flags:
   -b, --browse       Browse mode: Left/Right step sibling files, Home/u opens parent dir
+  -a, --all          With --graph, include hidden dotfiles and dot-directories
+  --depth N          With --graph, max directory depth (default 4; 0 = unlimited)
+  --peek N           With --graph, include up to N leading UTF-8 lines per text file
+  --peek-bytes N     With --graph, max peek bytes per file (default 2048)
+  --max-nodes N      With --graph, stop after N nodes (default 10000)
+  --max-bytes N      With --graph, cap total embedded peek bytes (default 16777216)
   --ocr              Extract OCR text via picgrep in --cat and -m/--meta modes
   --plugins LIST     Override enabled plugins (e.g. epub,-csv_table; press P in TUI)
   --upgrade          Self-upgrade to the latest verified GitHub release
@@ -353,6 +426,8 @@ Environment (12-factor):
   FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
   FILELENS_CSV_TABLE, FILELENS_MASK_SECRETS, FILELENS_RAW_ANSI,
   FILELENS_ICONS, FILELENS_OCR, FILELENS_PICGREP, FILELENS_PLUGINS,
+  FILELENS_GRAPH, FILELENS_GRAPH_DEPTH, FILELENS_GRAPH_PEEK,
+  FILELENS_GRAPH_PEEK_BYTES, FILELENS_GRAPH_MAX_NODES, FILELENS_GRAPH_MAX_BYTES,
   FILELENS_CONFIG, FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

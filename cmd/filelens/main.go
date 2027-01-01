@@ -11,6 +11,7 @@ import (
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/fsnav"
+	"github.com/ramayac/filelens/internal/graph"
 	"github.com/ramayac/filelens/internal/guard"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/all"
@@ -97,6 +98,34 @@ func run(args []string) int {
 
 	stdinIsTTY := term.IsTerminal(os.Stdin)
 	stdoutIsTTY := term.IsTerminal(os.Stdout)
+
+	// 0. Directory graph JSON mode (--graph)
+	if cfg.Graph {
+		root := "."
+		if len(cfg.Files) > 0 {
+			root = cfg.Files[0]
+		}
+		g, err := graph.Build(root, graph.Options{
+			Depth:         cfg.GraphDepth,
+			DepthSet:      cfg.GraphDepthSet,
+			PeekLines:     cfg.GraphPeek,
+			PeekBytes:     cfg.GraphPeekBytes,
+			IncludeMeta:   cfg.MetaOnly,
+			IncludeHidden: cfg.GraphAll,
+			MaxNodes:      cfg.GraphMaxNodes,
+			MaxBytes:      cfg.GraphMaxBytes,
+			MetaOpts:      host.MetaExtractOptions(),
+		}, reg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+			return 1
+		}
+		if err := graph.WriteJSON(os.Stdout, g); err != nil {
+			fmt.Fprintf(os.Stderr, "filelens: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 
 	// 1. Unified metadata-only mode (-m / --meta / --json)
 	if cfg.MetaOnly {

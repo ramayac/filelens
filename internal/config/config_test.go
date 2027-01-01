@@ -181,3 +181,44 @@ func TestParsePluginToggles(t *testing.T) {
 		}
 	}
 }
+
+func TestParseGraphFlagsAndEnv(t *testing.T) {
+	env := map[string]string{
+		"FILELENS_GRAPH":            "1",
+		"FILELENS_GRAPH_DEPTH":      "2",
+		"FILELENS_GRAPH_PEEK":       "10",
+		"FILELENS_GRAPH_PEEK_BYTES": "1024",
+		"FILELENS_GRAPH_MAX_NODES":  "500",
+		"FILELENS_GRAPH_MAX_BYTES":  "65536",
+	}
+	cfg, err := Parse([]string{"-a", "./src"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if !cfg.Graph || !cfg.GraphAll || !cfg.GraphDepthSet || cfg.GraphDepth != 2 ||
+		cfg.GraphPeek != 10 || cfg.GraphPeekBytes != 1024 ||
+		cfg.GraphMaxNodes != 500 || cfg.GraphMaxBytes != 65536 {
+		t.Fatalf("unexpected graph config: %+v", cfg)
+	}
+
+	// CLI flags override env; --graph --json does not force MetaOnly
+	cfg2, err := Parse([]string{"--graph", "--json", "--depth", "0", "--peek", "5", "--max-nodes", "100"}, nil)
+	if err != nil {
+		t.Fatalf("Parse CLI override failed: %v", err)
+	}
+	if !cfg2.Graph || cfg2.MetaOnly || !cfg2.GraphDepthSet || cfg2.GraphDepth != 0 || cfg2.GraphPeek != 5 || cfg2.GraphMaxNodes != 100 {
+		t.Fatalf("unexpected CLI graph config: %+v", cfg2)
+	}
+
+	for _, bad := range [][]string{
+		{"--depth", "-1"},
+		{"--peek", "-1"},
+		{"--peek-bytes", "0"},
+		{"--max-nodes", "0"},
+		{"--max-bytes", "0"},
+	} {
+		if _, err := Parse(bad, nil); err == nil {
+			t.Errorf("expected error for %v", bad)
+		}
+	}
+}
