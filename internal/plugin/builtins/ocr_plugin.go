@@ -234,7 +234,7 @@ func (*ocrPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.ActionSpec {
 
 	case plugin.ViewerPager:
 		doc, ok := vctx.Meta.(*pdfview.Document)
-		if !ok || doc == nil || vctx.DiskPath == "" || doc.NumPages <= 0 {
+		if !ok || doc == nil || vctx.DiskPath == "" {
 			return nil
 		}
 		return []plugin.ActionSpec{{
@@ -246,7 +246,7 @@ func (*ocrPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.ActionSpec {
 				if err := checkPDFOCRTools(bin); err != nil {
 					return plugin.ActionOutcome{StatusMsg: err.Error()}, nil
 				}
-				report, err := renderScannedPDFOCRReport(vctx.DiskPath, doc.NumPages, bin, minConf, cfg.Debug)
+				report, err := renderScannedPDFOCRReport(vctx.DiskPath, max(doc.NumPages, 1), bin, minConf, cfg.Debug)
 				if err != nil {
 					return plugin.ActionOutcome{StatusMsg: err.Error()}, nil
 				}

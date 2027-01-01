@@ -269,6 +269,25 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 	if len(vActs) != 2 || vActs[0].Key != 'v' || vActs[1].Key != 'o' {
 		t.Fatalf("expected 'v' (pdf_visual) and 'o' (ocr) ViewerActions, got %+v", vActs)
 	}
+	// Verify both 'v' and 'o' remain registered and surface actionable hints even when
+	// neither poppler/mupdf nor picgrep is installed (e.g. headless ubuntu-slim CI runners).
+	t.Run("poppler_free_runner", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		noToolRes, err := host.InspectInteractive(newQuitTTY(), pdfTarget, env)
+		if err != nil || !noToolRes.Handled || noToolRes.DocMeta == nil {
+			t.Fatalf("poppler-free pdf InspectInteractive failed: res=%+v err=%v", noToolRes, err)
+		}
+		acts := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: pdfPath, DiskPath: pdfPath, Meta: noToolRes.DocMeta, Host: host, Reg: reg})
+		if len(acts) != 2 || acts[0].Key != 'v' || acts[1].Key != 'o' {
+			t.Fatalf("expected 'v' and 'o' actions without poppler/picgrep, got %+v", acts)
+		}
+		if oc, err := acts[0].Run(newQuitTTY(), cfg, false); err != nil || !strings.Contains(oc.StatusMsg, "pdftoppm") {
+			t.Fatalf("expected pdftoppm hint from 'v', got oc=%+v err=%v", oc, err)
+		}
+		if oc, err := acts[1].Run(newQuitTTY(), cfg, false); err != nil || !strings.Contains(oc.StatusMsg, "picgrep") {
+			t.Fatalf("expected picgrep hint from 'o', got oc=%+v err=%v", oc, err)
+		}
+	})
 
 	// 3. Image inspector (--cat and interactive)
 	pngBytes := buildPNGWithTextChunk(t, "Comment", "hi")
