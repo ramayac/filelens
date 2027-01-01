@@ -40,16 +40,16 @@ type Span struct {
 	Text   string  `json:"text"`
 	Box    Box     `json:"box"`
 	Conf   float64 `json:"conf"`
-	Region string  `json:"region,omitempty"`
+	Region string  `json:"-"`
 }
 
 // Result holds structured OCR spans, reconstructed reading-order lines, and backend metadata.
 type Result struct {
-	Backend string   `json:"backend"`
-	Pack    string   `json:"pack,omitempty"`
-	Spans   []Span   `json:"spans"`
-	Lines   []string `json:"lines"`
-	Text    string   `json:"text"`
+	Backend string
+	Pack    string
+	Spans   []Span
+	Lines   []string
+	Text    string
 }
 
 // toolPath resolves the picgrep executable from customBin (when non-empty) or $PATH.
@@ -195,13 +195,7 @@ type picgrepMatchedBox struct {
 }
 
 type picgrepInferenceOutput struct {
-	OCRSpans []picgrepOCRSpan `json:"ocr_spans"`
-}
-
-type picgrepOCRSpan struct {
-	Text string  `json:"text"`
-	Box  Box     `json:"box"`
-	Conf float64 `json:"conf"`
+	OCRSpans []Span `json:"ocr_spans"`
 }
 
 // parsePicgrepJSON decodes `picgrep --json` MatchRecord arrays into structured OCR spans

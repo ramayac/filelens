@@ -496,14 +496,18 @@ func (*pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plug
 	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: doc}, nil
 }
 
+func emitPDFCat(w io.Writer, name string, doc *pdfview.Document, allowVisual bool, env plugin.InspectEnv) error {
+	buf := buffer.FromBytes(name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
+	defer buf.Close()
+	return EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
+}
+
 func (*pdfInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
 	doc, allowVisual, err := parsePDFTarget(t, env)
 	if err != nil {
 		return false, nil
 	}
-	buf := buffer.FromBytes(t.Name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
-	defer buf.Close()
-	return true, EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
+	return true, emitPDFCat(w, t.Name, doc, allowVisual, env)
 }
 
 type torrentInspector struct{}

@@ -455,20 +455,20 @@ func (*ocrPlugin) RenderCatOverride(w io.Writer, t plugin.Target, env plugin.Ins
 
 	if pdfview.Sniff(t.Head) {
 		doc, allowVisual, results, err := extractScannedPDFOCR(env.Host, env.Cfg, t.Name, t.DiskPath, t.Data, minConf, false)
-		if err != nil || doc == nil || len(results) == 0 {
+		if err != nil || doc == nil {
 			return false, nil
 		}
-		if len(doc.Pages) < len(results) {
-			doc.Pages = make([]string, len(results))
-		}
-		for i, res := range results {
-			if res != nil && res.Text != "" {
-				doc.Pages[i] = res.Text
+		if len(results) > 0 {
+			if len(doc.Pages) < len(results) {
+				doc.Pages = make([]string, len(results))
+			}
+			for i, res := range results {
+				if res != nil && res.Text != "" {
+					doc.Pages[i] = res.Text
+				}
 			}
 		}
-		buf := buffer.FromBytes(t.Name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
-		defer buf.Close()
-		return true, EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
+		return true, emitPDFCat(w, t.Name, doc, allowVisual, env)
 	}
 
 	return false, nil
