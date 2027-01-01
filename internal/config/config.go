@@ -39,6 +39,7 @@ type Config struct {
 	CSVTable           bool
 	CSVTableSet        bool
 	OCR                bool
+	PicgrepBin         string
 	Browse             bool
 	Upgrade            bool
 	FromSource         bool
@@ -116,6 +117,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	}
 	if v := parseBoolEnv(getenv("FILELENS_OCR")); v != nil {
 		cfg.OCR = *v
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_PICGREP")); v != "" {
+		cfg.PicgrepBin = v
 	}
 	if v := strings.TrimSpace(getenv("FILELENS_PLUGINS")); v != "" {
 		toggles, err := ParsePluginToggles(v)

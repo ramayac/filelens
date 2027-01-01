@@ -35,7 +35,8 @@ import (
 // NewDefaultHost returns a plugin.Host populated with all built-in FileLens plugins
 // in deterministic priority order (EPUB before generic ZIP archive).
 func NewDefaultHost() *plugin.Host {
-	return plugin.NewHost(
+	ocrMod := &ocrPlugin{}
+	h := plugin.NewHost(
 		// Format Inspectors
 		&epubInspector{},
 		&archiveInspector{},
@@ -71,8 +72,10 @@ func NewDefaultHost() *plugin.Host {
 		&epubCoverPlugin{},
 		&pdfVisualPlugin{},
 		&exifMetaPlugin{},
-		&ocrPlugin{},
+		ocrMod,
 	)
+	ocrMod.host = h
+	return h
 }
 
 type basePlugin struct {

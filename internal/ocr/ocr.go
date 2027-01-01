@@ -9,7 +9,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -29,6 +28,9 @@ const (
 
 // EmeraldBoxColor matches picgrep's OCR bounding-box highlight RGB(52, 211, 153).
 var EmeraldBoxColor = color.RGBA{R: 52, G: 211, B: 153, A: 255}
+
+// ErrUnavailable is returned when picgrep is not installed or configured.
+var ErrUnavailable = errors.New("OCR requires picgrep on $PATH (https://github.com/sunmodza/picgrep)")
 
 // Box is a normalized [0.0, 1.0] image bounding box [x1, y1, x2, y2] with top-left origin.
 type Box [4]float64
@@ -50,9 +52,9 @@ type Result struct {
 	Text    string   `json:"text"`
 }
 
-// ToolPath resolves the picgrep executable from FILELENS_PICGREP or $PATH.
-func ToolPath() string {
-	if custom := strings.TrimSpace(os.Getenv("FILELENS_PICGREP")); custom != "" {
+// ToolPath resolves the picgrep executable from customBin (when non-empty) or $PATH.
+func ToolPath(customBin string) string {
+	if custom := strings.TrimSpace(customBin); custom != "" {
 		if p, err := exec.LookPath(custom); err == nil {
 			return p
 		}
@@ -66,16 +68,39 @@ func ToolPath() string {
 }
 
 // Available reports whether picgrep is installed and executable.
-func Available() bool {
-	return ToolPath() != ""
+func Available(customBin string) bool {
+	return ToolPath(customBin) != ""
+}
+
+// limitedBuffer caps captured subprocess output while discarding excess bytes so a noisy
+// child process never blocks on an unread OS pipe.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	rem := l.limit - l.buf.Len()
+	if rem <= 0 {
+		l.overflow = true
+		return origLen, nil
+	}
+	if len(p) > rem {
+		l.overflow = true
+		p = p[:rem]
+	}
+	_, _ = l.buf.Write(p)
+	return origLen, nil
 }
 
 // Extract runs picgrep's local ONNX OCR pipeline read-only against imagePath on disk,
 // leveraging picgrep's file-stamp SQLite cache on repeat queries.
-func Extract(imagePath string, minConf float64) (*Result, error) {
-	bin := ToolPath()
+func Extract(imagePath, customBin string, minConf float64) (*Result, error) {
+	bin := ToolPath(customBin)
 	if bin == "" {
-		return nil, errors.New("OCR requires picgrep on $PATH (https://github.com/sunmodza/picgrep)")
+		return nil, ErrUnavailable
 	}
 	absPath, err := filepath.Abs(imagePath)
 	if err != nil {
@@ -85,32 +110,21 @@ func Extract(imagePath string, minConf float64) (*Result, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ocrToolTimeout)
 	defer cancel()
 
+	var stdoutBuf = limitedBuffer{limit: maxOCRJSONBytes}
+	var stderrBuf = limitedBuffer{limit: maxStderrBytes}
+
 	// --no-auto-install guarantees zero unexpected network downloads during inspection.
 	cmd := exec.CommandContext(ctx, bin, "--json", "--no-auto-install", "text:/./", absPath) // #nosec G204 -- resolved picgrep binary with fixed flags and absPath
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start picgrep: %w", err)
-	}
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
 
-	outBytes, outErr := io.ReadAll(io.LimitReader(stdoutPipe, maxOCRJSONBytes+1))
-	errBytes, _ := io.ReadAll(io.LimitReader(stderrPipe, maxStderrBytes))
-	waitErr := cmd.Wait()
+	waitErr := cmd.Run()
 
+	if stdoutBuf.overflow {
+		return nil, errors.New("picgrep JSON output exceeds 8 MiB safety limit")
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("picgrep OCR timed out after %s", ocrToolTimeout)
-	}
-	if outErr != nil {
-		return nil, fmt.Errorf("read picgrep output: %w", outErr)
-	}
-	if len(outBytes) > maxOCRJSONBytes {
-		return nil, errors.New("picgrep JSON output exceeds 8 MiB safety limit")
 	}
 
 	if waitErr != nil {
@@ -119,21 +133,21 @@ func Extract(imagePath string, minConf float64) (*Result, error) {
 			// picgrep exit code 1 means 0 matches (image contains no readable text).
 			return &Result{Backend: "picgrep"}, nil
 		}
-		errMsg := strings.TrimSpace(string(errBytes))
+		errMsg := strings.TrimSpace(stderrBuf.buf.String())
 		if errMsg == "" {
 			errMsg = waitErr.Error()
 		}
 		return nil, fmt.Errorf("picgrep OCR failed: %s", firstLine(errMsg))
 	}
 
-	return ParsePicgrepJSON(outBytes, minConf)
+	return ParsePicgrepJSON(stdoutBuf.buf.Bytes(), minConf)
 }
 
 // ExtractBytes runs picgrep OCR on in-memory image bytes (such as ZIP/ISO archive entries,
 // EPUB cover art, or rendered PDF page PNGs) via a short-lived 0600 temporary file.
-func ExtractBytes(name string, data []byte, minConf float64) (*Result, error) {
-	if ToolPath() == "" {
-		return nil, errors.New("OCR requires picgrep on $PATH (https://github.com/sunmodza/picgrep)")
+func ExtractBytes(name string, data []byte, customBin string, minConf float64) (*Result, error) {
+	if !Available(customBin) {
+		return nil, ErrUnavailable
 	}
 	tmpDir, err := os.MkdirTemp("", "filelens-ocr-*")
 	if err != nil {
@@ -146,7 +160,7 @@ func ExtractBytes(name string, data []byte, minConf float64) (*Result, error) {
 	if err := os.WriteFile(tmpFile, data, 0o600); err != nil {
 		return nil, err
 	}
-	return Extract(tmpFile, minConf)
+	return Extract(tmpFile, customBin, minConf)
 }
 
 func extForImage(name string, data []byte) string {
@@ -204,6 +218,20 @@ func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 		return nil, fmt.Errorf("parse picgrep JSON: %w", err)
 	}
 
+	addSpan := func(rawText string, box Box, conf float64) {
+		txt := strings.TrimSpace(rawText)
+		if txt == "" || conf < minConf {
+			return
+		}
+		b := clampBox(box)
+		res.Spans = append(res.Spans, Span{
+			Text:   txt,
+			Box:    b,
+			Conf:   conf,
+			Region: FrameRegion(b),
+		})
+	}
+
 	// Deterministic pack iteration when multiple outputs exist.
 	for _, rec := range records {
 		var packIDs []string
@@ -220,17 +248,7 @@ func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 			}
 			for _, pid := range packIDs {
 				for _, sp := range rec.Outputs[pid].OCRSpans {
-					txt := strings.TrimSpace(sp.Text)
-					if txt == "" || sp.Conf < minConf {
-						continue
-					}
-					b := clampBox(sp.Box)
-					res.Spans = append(res.Spans, Span{
-						Text:   txt,
-						Box:    b,
-						Conf:   sp.Conf,
-						Region: FrameRegion(b),
-					})
+					addSpan(sp.Text, sp.Box, sp.Conf)
 				}
 			}
 			continue
@@ -238,20 +256,10 @@ func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 
 		// Fallback if a custom runner only populated matched_boxes with "text:<value>" labels.
 		for _, mb := range rec.MatchedBoxes {
-			txt := strings.TrimSpace(strings.TrimPrefix(mb.Label, "text:"))
-			if txt == "" || mb.Conf < minConf {
-				continue
-			}
 			if res.Pack == "" && mb.PackageID != "" {
 				res.Pack = mb.PackageID
 			}
-			b := clampBox(mb.Box)
-			res.Spans = append(res.Spans, Span{
-				Text:   txt,
-				Box:    b,
-				Conf:   mb.Conf,
-				Region: FrameRegion(b),
-			})
+			addSpan(strings.TrimPrefix(mb.Label, "text:"), mb.Box, mb.Conf)
 		}
 	}
 
@@ -403,10 +411,10 @@ func DrawBoxes(src image.Image, spans []Span) *image.RGBA {
 	}
 	for _, sp := range spans {
 		bx := clampBox(sp.Box)
-		x1 := clampInt(int(math.Round(bx[0]*float64(w))), 0, w-1)
-		y1 := clampInt(int(math.Round(bx[1]*float64(h))), 0, h-1)
-		x2 := clampInt(int(math.Round(bx[2]*float64(w))), x1, w-1)
-		y2 := clampInt(int(math.Round(bx[3]*float64(h))), y1, h-1)
+		x1 := min(max(int(math.Round(bx[0]*float64(w))), 0), w-1)
+		y1 := min(max(int(math.Round(bx[1]*float64(h))), 0), h-1)
+		x2 := min(max(int(math.Round(bx[2]*float64(w))), x1), w-1)
+		y2 := min(max(int(math.Round(bx[3]*float64(h))), y1), h-1)
 		drawRect2px(dst, x1, y1, x2, y2, EmeraldBoxColor)
 	}
 	return dst
@@ -446,16 +454,6 @@ func clampBox(b Box) Box {
 		b[1], b[3] = b[3], b[1]
 	}
 	return b
-}
-
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 func firstLine(s string) string {

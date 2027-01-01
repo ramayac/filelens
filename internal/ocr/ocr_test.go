@@ -124,11 +124,11 @@ func TestExtractSubprocessExitCodesAndErrors(t *testing.T) {
 	}
 
 	// 1. Missing binary fails closed with clear install hint
-	t.Setenv("FILELENS_PICGREP", filepath.Join(dir, "does-not-exist"))
-	if Available() {
-		t.Fatal("expected Available() == false when FILELENS_PICGREP points to missing file")
+	missingBin := filepath.Join(dir, "does-not-exist")
+	if Available(missingBin) {
+		t.Fatal("expected Available() == false when customBin points to missing file")
 	}
-	if _, err := Extract(imgPath, 0); err == nil || !strings.Contains(err.Error(), "OCR requires picgrep") {
+	if _, err := Extract(imgPath, missingBin, 0); err == nil || !strings.Contains(err.Error(), "OCR requires picgrep") {
 		t.Fatalf("expected missing picgrep error, got %v", err)
 	}
 
@@ -136,27 +136,40 @@ func TestExtractSubprocessExitCodesAndErrors(t *testing.T) {
 	goodBin := writeFakePicgrep(t, dir, `cat <<'EOF'
 [{"path":"x","blake3":"h","matched_boxes":[],"outputs":{"ocr/english":{"ocr_spans":[{"text":"OK 200","box":[0.1,0.1,0.3,0.2],"conf":0.99}]}}}]
 EOF`)
-	t.Setenv("FILELENS_PICGREP", goodBin)
-	if !Available() {
+	if !Available(goodBin) {
 		t.Fatal("expected Available() == true with valid mock picgrep")
 	}
-	res, err := ExtractBytes("mem.png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0.5)
+	res, err := ExtractBytes("mem.png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, goodBin, 0.5)
 	if err != nil || res.Text != "OK 200" {
 		t.Fatalf("ExtractBytes failed: res=%+v err=%v", res, err)
 	}
 
 	// 3. Exit code 1 (no matches in picgrep) -> returns empty Result with nil error
 	noMatchBin := writeFakePicgrep(t, dir, `echo "[]"; exit 1`)
-	t.Setenv("FILELENS_PICGREP", noMatchBin)
-	emptyRes, err := Extract(imgPath, 0)
+	emptyRes, err := Extract(imgPath, noMatchBin, 0)
 	if err != nil || len(emptyRes.Spans) != 0 {
 		t.Fatalf("expected empty Result on exit 1, got res=%+v err=%v", emptyRes, err)
 	}
 
 	// 4. Exit code 2 (missing OCR pack E102) -> surfaces stderr diagnostic cleanly
 	errBin := writeFakePicgrep(t, dir, `echo "E102: text: used with no OCR pack installed" >&2; exit 2`)
-	t.Setenv("FILELENS_PICGREP", errBin)
-	if _, err := Extract(imgPath, 0); err == nil || !strings.Contains(err.Error(), "E102") {
+	if _, err := Extract(imgPath, errBin, 0); err == nil || !strings.Contains(err.Error(), "E102") {
 		t.Fatalf("expected E102 stderr diagnostic on exit 2, got %v", err)
+	}
+
+	// 5. Large stderr (>128 KiB) written before stdout must not deadlock OS pipes
+	noisyStderrBin := writeFakePicgrep(t, dir, `head -c 200000 /dev/zero | tr '\0' 'W' >&2
+cat <<'EOF'
+[{"path":"x","blake3":"h","matched_boxes":[],"outputs":{"ocr/english":{"ocr_spans":[{"text":"NoDeadlock","box":[0.1,0.1,0.3,0.2],"conf":0.95}]}}}]
+EOF`)
+	noisyRes, err := Extract(imgPath, noisyStderrBin, 0.5)
+	if err != nil || noisyRes.Text != "NoDeadlock" {
+		t.Fatalf("expected concurrent pipe drain without deadlock, got res=%+v err=%v", noisyRes, err)
+	}
+
+	// 6. Oversized stdout (>8 MiB) must immediately return the 8 MiB safety limit error
+	hugeStdoutBin := writeFakePicgrep(t, dir, `head -c 9000000 /dev/zero | tr '\0' 'a'`)
+	if _, err := Extract(imgPath, hugeStdoutBin, 0); err == nil || !strings.Contains(err.Error(), "exceeds 8 MiB safety limit") {
+		t.Fatalf("expected 8 MiB safety limit error, got %v", err)
 	}
 }

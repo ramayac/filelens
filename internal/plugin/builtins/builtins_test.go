@@ -350,9 +350,10 @@ EOF
 
 	host := NewDefaultHost()
 	reg := all.DefaultRegistry()
-	cfg := config.Default()
-	cfg.NoColor = true
-	cfg.OCR = true
+	cfg, err := config.Parse([]string{"--no-color", "--ocr"}, os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := host.Sync(nil, cfg); err != nil {
 		t.Fatal(err)
 	}

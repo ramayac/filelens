@@ -15,13 +15,15 @@ func TestParseDefaultsAndEnv(t *testing.T) {
 		"FILELENS_WRAP":         "yes",
 		"FILELENS_MASK_SECRETS": "true",
 		"FILELENS_RAW_ANSI":     "1",
+		"FILELENS_OCR":          "true",
+		"FILELENS_PICGREP":      "/opt/bin/picgrep",
 	}
 	cfg, err := Parse([]string{"main.go"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !cfg.MaskSecrets || !cfg.RawANSI {
-		t.Errorf("expected MaskSecrets and RawANSI from env, got %+v", cfg)
+	if !cfg.MaskSecrets || !cfg.RawANSI || !cfg.OCR || cfg.PicgrepBin != "/opt/bin/picgrep" {
+		t.Errorf("expected MaskSecrets, RawANSI, OCR, and PicgrepBin from env, got %+v", cfg)
 	}
 	if !cfg.NoColor {
 		t.Error("expected NoColor from NO_COLOR")
