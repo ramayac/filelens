@@ -319,4 +319,28 @@ func TestExtractAudioPNGChunksAndColorTable(t *testing.T) {
 	if pInfo.Properties["dpi"] != "72x72" || pInfo.Tags["Software"] != "FileLens" || pInfo.Tags["Comment"] != "Compressed Note" || pInfo.Tags["Author"] != "Ada" {
 		t.Fatalf("unexpected rich PNG metadata: props=%+v tags=%+v", pInfo.Properties, pInfo.Tags)
 	}
+
+	// 3. HEIC metadata (pure-Go ftyp + ispe + irot)
+	var heicBuf bytes.Buffer
+	writeBox := func(dst *bytes.Buffer, typ string, body []byte) {
+		_ = binary.Write(dst, binary.BigEndian, uint32(len(body)+8))
+		dst.WriteString(typ)
+		dst.Write(body)
+	}
+	writeBox(&heicBuf, "ftyp", append([]byte("heic\x00\x00\x00\x00"), []byte("mif1heic")...))
+	var ispe [12]byte
+	binary.BigEndian.PutUint32(ispe[4:8], 4032)
+	binary.BigEndian.PutUint32(ispe[8:12], 3024)
+	var ipco, iprp, metaBody bytes.Buffer
+	writeBox(&ipco, "ispe", ispe[:])
+	writeBox(&ipco, "irot", []byte{1})
+	writeBox(&iprp, "ipco", ipco.Bytes())
+	metaBody.Write([]byte{0, 0, 0, 0})
+	writeBox(&metaBody, "iprp", iprp.Bytes())
+	writeBox(&heicBuf, "meta", metaBody.Bytes())
+
+	hInfo, err := Extract("photo.heic", heicBuf.Bytes(), reg)
+	if err != nil || hInfo.Format != "HEIC" || hInfo.Properties["dimensions"] != "4032x3024" || hInfo.Properties["rotation"] != "90°" {
+		t.Fatalf("unexpected HEIC meta: %+v err=%v", hInfo, err)
+	}
 }

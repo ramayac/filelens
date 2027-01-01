@@ -15,6 +15,7 @@ import (
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/epub"
 	"github.com/ramayac/filelens/internal/guard"
+	"github.com/ramayac/filelens/internal/heic"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	"github.com/ramayac/filelens/internal/lang/csv"
@@ -415,11 +416,16 @@ func (*imageInspector) OnEnable() error      { return nil }
 func (*imageInspector) OnDisable()           {}
 
 func (*imageInspector) Sniff(t plugin.Target) bool {
-	_, ok := imageview.SniffFormat(t.Head)
-	return ok
+	if _, ok := imageview.SniffFormat(t.Head); ok {
+		return true
+	}
+	return heic.Sniff(t.Head)
 }
 
 func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
+	if heic.Sniff(t.Head) {
+		return inspectHEICInteractive(tty, t, env)
+	}
 	raw := t.Data
 	if raw == nil {
 		var trunc bool
@@ -451,6 +457,40 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 
 func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
 	return renderMetaCat(w, t, env)
+}
+
+func inspectHEICInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
+	if t.DiskPath != "" && heic.DecodeTool() != "" {
+		if pngBytes, err := heic.RenderPNG(t.DiskPath); err == nil {
+			extras := buildViewerExtraKeys(env.Host, plugin.ViewerContext{
+				Kind:     plugin.ViewerImage,
+				Name:     t.Name,
+				DiskPath: "",
+				Data:     pngBytes,
+				Host:     env.Host,
+				Reg:      env.Reg,
+			}, env.Cfg, env.MultiFile)
+			act, err := imageview.Run(tty, t.Name, pngBytes, func() []string {
+				return ExtractMetaLines(t.DiskPath, nil, env.Reg, env.Host)
+			}, env.Cfg, env.MultiFile, extras)
+			if err != nil {
+				return plugin.InspectResult{}, err
+			}
+			return plugin.InspectResult{Handled: true, BrowseAct: act}, nil
+		}
+	}
+	var out bytes.Buffer
+	if ok, err := renderMetaCat(&out, t, env); !ok || err != nil {
+		return plugin.InspectResult{Handled: false}, nil
+	}
+	out.WriteString("\nNote: Install heif-convert / heif-dec (libheif-examples) or use macOS sips for visual HEIC preview.\n")
+	buf := buffer.FromBytes(t.Name+" [heic]", out.Bytes())
+	defer buf.Close()
+	res, specs, err := RunPager(tty, buf, lang.Plain{}, t.DiskPath, nil, env)
+	if err != nil {
+		return plugin.InspectResult{}, err
+	}
+	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, ActionSpecs: specs}, nil
 }
 
 type pdfInspector struct{}

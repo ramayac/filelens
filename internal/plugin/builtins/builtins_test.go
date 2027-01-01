@@ -304,6 +304,50 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 		t.Fatalf("image InspectInteractive failed: res=%+v err=%v", res, err)
 	}
 
+	// 3b. HEIC inspector (--cat and interactive fallback when no decoder is installed)
+	var heicBuf bytes.Buffer
+	// Minimal ftyp box (heic brand) + meta box with ispe (120x80)
+	ftypPayload := append([]byte("heic\x00\x00\x00\x00mif1heic"), nil...)
+	_ = binary.Write(&heicBuf, binary.BigEndian, uint32(8+len(ftypPayload)))
+	heicBuf.WriteString("ftyp")
+	heicBuf.Write(ftypPayload)
+	// ispe box inside ipco inside iprp inside meta
+	var ispe bytes.Buffer
+	_ = binary.Write(&ispe, binary.BigEndian, uint32(20))
+	ispe.WriteString("ispe")
+	ispe.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&ispe, binary.BigEndian, uint32(120))
+	_ = binary.Write(&ispe, binary.BigEndian, uint32(80))
+	var ipco bytes.Buffer
+	_ = binary.Write(&ipco, binary.BigEndian, uint32(8+ispe.Len()))
+	ipco.WriteString("ipco")
+	ipco.Write(ispe.Bytes())
+	var iprp bytes.Buffer
+	_ = binary.Write(&iprp, binary.BigEndian, uint32(8+ipco.Len()))
+	iprp.WriteString("iprp")
+	iprp.Write(ipco.Bytes())
+	_ = binary.Write(&heicBuf, binary.BigEndian, uint32(12+iprp.Len()))
+	heicBuf.WriteString("meta")
+	heicBuf.Write([]byte{0, 0, 0, 0})
+	heicBuf.Write(iprp.Bytes())
+	heicBytes := heicBuf.Bytes()
+	heicPath := filepath.Join(dir, "photo.heic")
+	if err := os.WriteFile(heicPath, heicBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	heicTarget := plugin.Target{Name: heicPath, DiskPath: heicPath, Head: heicBytes, Size: int64(len(heicBytes)), Regular: true}
+	var heicCat bytes.Buffer
+	if ok, err := host.RenderCat(&heicCat, heicTarget, env); !ok || err != nil || !strings.Contains(heicCat.String(), "120x80") {
+		t.Fatalf("heic RenderCat failed: ok=%v err=%v out=%q", ok, err, heicCat.String())
+	}
+	t.Run("heic_no_decoder_fallback", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		res, err := host.InspectInteractive(newQuitTTY(), heicTarget, env)
+		if err != nil || !res.Handled || !res.UsedPager {
+			t.Fatalf("heic InspectInteractive fallback failed: res=%+v err=%v", res, err)
+		}
+	})
+
 	// 4. Audio FLAC inspector (--cat and interactive)
 	var flac bytes.Buffer
 	flac.WriteString("fLaC")

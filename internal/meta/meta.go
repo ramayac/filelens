@@ -23,6 +23,7 @@ import (
 	"github.com/ramayac/filelens/internal/audio"
 	"github.com/ramayac/filelens/internal/buffer"
 	"github.com/ramayac/filelens/internal/epub"
+	"github.com/ramayac/filelens/internal/heic"
 	imageview "github.com/ramayac/filelens/internal/image"
 	"github.com/ramayac/filelens/internal/lang"
 	pdfview "github.com/ramayac/filelens/internal/pdf"
@@ -166,6 +167,24 @@ func tryExtractReaderAtMeta(
 		}
 	}
 	if opts.enabled("image") {
+		if heic.Sniff(head) {
+			if hi, err := heic.Parse(ra, size); err == nil {
+				info.Format = "HEIC"
+				if hi.Brand != "" {
+					info.Properties["brand"] = hi.Brand
+				}
+				if hi.Width > 0 && hi.Height > 0 {
+					info.Properties["dimensions"] = fmt.Sprintf("%dx%d", hi.Width, hi.Height)
+				}
+				if hi.Rotation != 0 {
+					info.Properties["rotation"] = fmt.Sprintf("%d°", hi.Rotation)
+				}
+				if opts.enabled("exif_meta") && len(hi.ExifData) > 0 {
+					parseTIFFExif(hi.ExifData, info)
+				}
+				return info, true
+			}
+		}
 		if imgFmt, ok := imageview.SniffFormat(head); ok {
 			limit := int64(maxJPEGHeaderRead)
 			if imgFmt == "PNG" {
