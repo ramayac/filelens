@@ -33,7 +33,7 @@ ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
 
 ### Release Archive
 
-Download the `.tar.gz` archive for 64-bit Linux or macOS from [Releases](https://github.com/ramayac/filelens/releases).
+Download the `.tar.gz` archive for 64-bit Linux (`linux/amd64`) from [Releases](https://github.com/ramayac/filelens/releases).
 
 ### Optional: Visual PDF Page Rendering
 
