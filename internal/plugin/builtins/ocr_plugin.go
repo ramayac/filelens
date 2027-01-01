@@ -31,15 +31,20 @@ import (
 const maxOCRPDFPages = 5 // safety cap for multi-page scanned PDF OCR
 
 type ocrPlugin struct {
+	basePlugin
 	host *plugin.Host
 }
 
-func (*ocrPlugin) ID() string           { return "ocr" }
-func (*ocrPlugin) Title() string        { return "Image & PDF OCR (picgrep)" }
-func (*ocrPlugin) Group() string        { return plugin.GroupHelpers }
-func (*ocrPlugin) DefaultEnabled() bool { return true }
-func (*ocrPlugin) OnEnable() error      { return nil }
-func (*ocrPlugin) OnDisable()           {}
+func newOCRPlugin() *ocrPlugin {
+	return &ocrPlugin{
+		basePlugin: basePlugin{
+			id:        "ocr",
+			title:     "Image & PDF OCR (picgrep)",
+			group:     plugin.GroupHelpers,
+			defaultOn: true,
+		},
+	}
+}
 
 func (p *ocrPlugin) Status() string {
 	var cfg config.Config
@@ -395,24 +400,7 @@ func extractScannedPDFOCR(
 	if diskPath == "" && len(data) == 0 {
 		return nil, false, nil, nil
 	}
-	if diskPath == "" {
-		if memDoc, err := pdfview.Parse(name, data); err == nil && hasPDFText(memDoc) {
-			return nil, false, nil, nil
-		}
-	}
 	bin := picgrepBinFor(host, cfg)
-	if toolErr := checkPDFOCRTools(bin); toolErr != nil {
-		if diskPath != "" {
-			doc, _, err := parsePDFTarget(
-				plugin.Target{Name: name, DiskPath: diskPath, Regular: true},
-				plugin.InspectEnv{Cfg: cfg, Host: host},
-			)
-			if err != nil || doc == nil || hasPDFText(doc) || doc.NumPages <= 0 {
-				return nil, false, nil, err
-			}
-		}
-		return nil, false, nil, toolErr
-	}
 
 	var doc *pdfview.Document
 	var allowVisual bool
@@ -425,6 +413,9 @@ func extractScannedPDFOCR(
 		)
 		if perr != nil || doc == nil || hasPDFText(doc) || doc.NumPages <= 0 {
 			return perr
+		}
+		if toolErr := checkPDFOCRTools(bin); toolErr != nil {
+			return toolErr
 		}
 		results, perr = ocrPDFPages(pdfPath, doc.NumPages, bin, minConf, cfg.Debug, failFast)
 		return perr

@@ -472,13 +472,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 	}
 }
 
-// Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
-	return RunWithExtras(tty, name, data, metaLines, cfg, multiFile, nil)
-}
-
-// RunWithExtras displays an image interactively with optional plugin-contributed ExtraKeys.
-func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
+// Run displays an image interactively with fit-to-window, zoom (+/-), metadata toggle (m/i),
+// and optional plugin-contributed ExtraKeys.
+func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
 	img, format, err := DecodeSafe(data)
 	if err != nil {
 		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)

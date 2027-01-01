@@ -34,7 +34,7 @@ import (
 // NewDefaultHost returns a plugin.Host populated with all built-in FileLens plugins
 // in deterministic priority order (EPUB before generic ZIP archive).
 func NewDefaultHost() *plugin.Host {
-	ocrMod := &ocrPlugin{}
+	ocrMod := newOCRPlugin()
 	h := plugin.NewHost(
 		// Format Inspectors
 		&epubInspector{},
@@ -177,13 +177,25 @@ func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 	return out
 }
 
-// ExtractMetaLines formats unified metadata summary lines honoring enabled plugins and enrichers.
-func ExtractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
+func extractMeta(path string, raw []byte, reg *lang.Registry, host *plugin.Host) (*meta.Info, error) {
 	var opts meta.ExtractOptions
 	if host != nil {
 		opts = host.MetaExtractOptions()
 	}
-	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
+	return meta.ExtractWithOptions(path, raw, reg, opts)
+}
+
+func renderMetaCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
+	info, err := extractMeta(t.Name, t.Data, env.Reg, env.Host)
+	if err != nil {
+		return false, nil
+	}
+	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+}
+
+// ExtractMetaLines formats unified metadata summary lines honoring enabled plugins and enrichers.
+func ExtractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
+	if mi, err := extractMeta(path, raw, reg, host); err == nil {
 		return meta.FormatLines(mi)
 	}
 	return nil
@@ -389,15 +401,7 @@ func (*audioInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*audioInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	var opts meta.ExtractOptions
-	if env.Host != nil {
-		opts = env.Host.MetaExtractOptions()
-	}
-	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
-	if err != nil {
-		return false, nil
-	}
-	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+	return renderMetaCat(w, t, env)
 }
 
 type imageInspector struct{}
@@ -435,7 +439,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 		Host:     env.Host,
 		Reg:      env.Reg,
 	}, env.Cfg, env.MultiFile)
-	act, err := imageview.RunWithExtras(tty, t.Name, raw, ExtractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
+	act, err := imageview.Run(tty, t.Name, raw, ExtractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
@@ -443,15 +447,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	var opts meta.ExtractOptions
-	if env.Host != nil {
-		opts = env.Host.MetaExtractOptions()
-	}
-	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
-	if err != nil {
-		return false, nil
-	}
-	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+	return renderMetaCat(w, t, env)
 }
 
 type pdfInspector struct{}
@@ -658,7 +654,7 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					Host: vctx.Host,
 					Reg:  vctx.Reg,
 				}, covCfg, false)
-				act, _ := imageview.RunWithExtras(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
+				act, _ := imageview.Run(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
 				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
 					_, _ = plugin.RunDrawer(tty, vctx.Host, covCfg)
 					if vctx.Host.IsEnabled("epub_cover") {
