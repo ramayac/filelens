@@ -80,3 +80,16 @@ func TestZipInspectAndReadEntry(t *testing.T) {
 		}
 	}
 }
+
+func FuzzFromBytes(f *testing.F) {
+	f.Add([]byte("PK\x03\x04"))
+	f.Add([]byte("not an archive"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if l, err := FromBytes("fuzz.zip", data); err == nil && l != nil {
+			_ = l.Close()
+		}
+		if l, err := FromISOBytes("fuzz.iso", data); err == nil && l != nil {
+			_ = l.Close()
+		}
+	})
+}

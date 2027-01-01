@@ -44,3 +44,14 @@ func TestParseMultiFileTorrent(t *testing.T) {
 		t.Errorf("unexpected summary:\n%s", summary)
 	}
 }
+
+func FuzzParse(f *testing.F) {
+	f.Add([]byte("d4:infod6:lengthi1e4:name1:a12:piece lengthi1e6:pieces20:01234567890123456789ee"))
+	f.Add([]byte("l1:a1:be"))
+	f.Add([]byte("i-42e"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if info, err := Parse(data); err == nil && info != nil {
+			_ = RenderSummary(info)
+		}
+	})
+}

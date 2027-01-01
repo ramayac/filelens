@@ -8,11 +8,10 @@ on:
 permissions: {}
 
 jobs:
-  # Optional pre-release argument fuzzing gate — disabled for now (flip `if: false` to `if: true` to enable)
+  # Pre-release CLI and parser fuzzing gate
   fuzz-gate:
-    name: Pre-Release Argument Fuzz Gate
-    if: false
-    runs-on: ubuntu-latest
+    name: Pre-Release Fuzz Gate
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
@@ -33,11 +32,18 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Fuzz CLI arguments
-        run: go test -fuzz=FuzzParseArgs -fuzztime=30s ./internal/config
+      - name: Fuzz CLI and binary parsers
+        run: |
+          go test -fuzz=FuzzParseArgs -fuzztime=10s ./internal/config
+          go test -fuzz=FuzzParse -fuzztime=5s ./internal/pdf
+          go test -fuzz=FuzzParse -fuzztime=5s ./internal/epub
+          go test -fuzz=FuzzFromBytes -fuzztime=5s ./internal/archive
+          go test -fuzz=FuzzParse -fuzztime=5s ./internal/torrent
+          go test -fuzz=FuzzParsePicgrepJSON -fuzztime=5s ./internal/ocr
 
   release:
     name: Hardened Release
+    needs: fuzz-gate
     runs-on: ubuntu-latest
     permissions:
       contents: write

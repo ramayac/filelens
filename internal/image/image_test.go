@@ -238,3 +238,49 @@ func TestRunLazyMetaLoading(t *testing.T) {
 		t.Fatalf("expected loadMeta cached at 1 call across m/i toggles, got %d", calls)
 	}
 }
+
+func TestWriteFrameKittyAndViewerKeys(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	var pb bytes.Buffer
+	if err := png.Encode(&pb, img); err != nil {
+		t.Fatal(err)
+	}
+	b64, err := KittyBase64(img, pb.Bytes())
+	if err != nil || b64 == "" {
+		t.Fatalf("KittyBase64 failed: %v", err)
+	}
+
+	// WriteFrame Kitty cached and uncached paths
+	var dstCached, dstUncached bytes.Buffer
+	WriteFrame(&dstCached, img, b64, ProtocolKitty, 80, 24, 23, ModeFit, 1.0, false)
+	WriteFrame(&dstUncached, img, "", ProtocolKitty, 80, 24, 23, ModeWide, 1.0, false)
+	if !strings.Contains(dstCached.String(), "\x1b_Ga=T,f=100,q=2,") || !strings.Contains(dstUncached.String(), "\x1b_Ga=T,f=100,q=2,") {
+		t.Fatalf("expected Kitty escape sequences in WriteFrame output")
+	}
+
+	// DecodeSafe negative cases
+	if _, _, err := DecodeSafe([]byte("not an image")); err == nil {
+		t.Error("expected DecodeSafe error on corrupt data")
+	}
+
+	// Drive Run with ?, Esc, z, -, +, y, q keys
+	fOut, err := os.Create(filepath.Join(t.TempDir(), "tty.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fOut.Close()
+	tty := term.NewTestTTY(fOut,
+		term.KeyEvent{Kind: term.KeyRune, Rune: '?'},
+		term.KeyEvent{Kind: term.KeyEsc},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'z'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: '-'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: '+'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'y'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'q'},
+	)
+	cfg := config.Default()
+	cfg.NoColor = true
+	if _, err := Run(tty, "photo.png", pb.Bytes(), nil, cfg, true, nil); err != nil {
+		t.Fatalf("Run interactive keys failed: %v", err)
+	}
+}

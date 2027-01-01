@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ramayac/filelens/internal/config"
+	"github.com/ramayac/filelens/internal/nav"
+	"github.com/ramayac/filelens/internal/term"
 )
 
 // buildMinimalPDF builds a valid 1-page PDF 1.4 document with Info metadata and plain text.
@@ -153,4 +157,75 @@ func TestEnrichFromPoppler(t *testing.T) {
 	if doc.NumPages < 1 {
 		t.Errorf("expected NumPages >= 1 after EnrichFromPoppler, got %d", doc.NumPages)
 	}
+}
+
+func TestRunVisualAtPageKeysAndNavigation(t *testing.T) {
+	cfg := config.Default()
+	cfg.NoColor = true
+
+	// 0-page document returns BrowseSwitchToText immediately without rendering.
+	outFile, err := os.Create(filepath.Join(t.TempDir(), "tty0.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outFile.Close()
+	emptyAct, err := RunVisualAtPage(term.NewTestTTY(outFile), "empty.pdf", &Document{NumPages: 0}, nil, cfg, false, nil)
+	if err != nil || emptyAct != nav.BrowseSwitchToText {
+		t.Fatalf("expected BrowseSwitchToText for 0-page doc, got act=%v err=%v", emptyAct, err)
+	}
+
+	if VisualTool() == "" {
+		t.Skip("pdftoppm/mutool not installed")
+	}
+
+	// Build a 2-page PDF and exercise n, p, G, g, z, ?, Esc, and v keys.
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "two.pdf")
+	twoPage := "%PDF-1.4\n" +
+		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+		"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n" +
+		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+		"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+		"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+	if err := os.WriteFile(pdfPath, []byte(twoPage), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := &Document{Name: pdfPath, NumPages: 2}
+	curPage := 1
+	out2, err := os.Create(filepath.Join(dir, "tty2.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out2.Close()
+
+	tty := term.NewTestTTY(out2,
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'n'}, // page 2
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'p'}, // page 1
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'G'}, // page 2
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'g'}, // page 1
+		term.KeyEvent{Kind: term.KeyPgDn},            // page 2
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'z'}, // scale wide
+		term.KeyEvent{Kind: term.KeyRune, Rune: '?'}, // open help
+		term.KeyEvent{Kind: term.KeyEsc},             // close help
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'v'}, // switch back to text
+	)
+	act, err := RunVisualAtPage(tty, pdfPath, doc, &curPage, cfg, true, nil)
+	if err != nil || act != nav.BrowseSwitchToText {
+		t.Fatalf("RunVisualAtPage failed: act=%v err=%v", act, err)
+	}
+	if curPage != 2 {
+		t.Errorf("expected curPage=2 after PgDn, got %d", curPage)
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add(buildMinimalPDF("Title", "Author", "Hello"))
+	f.Add([]byte("%PDF-1.7\n1 0 obj\n<< /Type /XRef >>\nendobj\n%%EOF\n"))
+	f.Add([]byte("not a pdf"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		doc, err := Parse("fuzz.pdf", data)
+		if err == nil && doc != nil {
+			_ = RenderTextWithOptions(doc, false)
+		}
+	})
 }

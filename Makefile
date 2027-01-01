@@ -30,8 +30,13 @@ test-unit: ## Run unit and renderer snapshot tests only
 test-e2e: ## Run real-binary PTY end-to-end tests
 	go test -v ./test/e2e/...
 
-fuzz: ## Run argument fuzzing (FuzzParseArgs) for 15s
-	go test -fuzz=FuzzParseArgs -fuzztime=15s ./internal/config
+fuzz: ## Run argument and parser fuzz targets
+	go test -fuzz=FuzzParseArgs -fuzztime=10s ./internal/config
+	go test -fuzz=FuzzParse -fuzztime=5s ./internal/pdf
+	go test -fuzz=FuzzParse -fuzztime=5s ./internal/epub
+	go test -fuzz=FuzzFromBytes -fuzztime=5s ./internal/archive
+	go test -fuzz=FuzzParse -fuzztime=5s ./internal/torrent
+	go test -fuzz=FuzzParsePicgrepJSON -fuzztime=5s ./internal/ocr
 
 lint: ## Run go vet, gofmt, and wiki-engine lint verification
 	go vet ./...

@@ -1,13 +1,14 @@
 name: Fuzz Tests
 
-# Manual trigger only (off on push/PR/release for now)
 on:
+  schedule:
+    - cron: '0 7 1 * *'
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: "Duration per fuzz target (e.g. 30s, 2m)"
+        description: "Duration per fuzz target (e.g. 15s, 1m)"
         required: false
-        default: "30s"
+        default: "15s"
         type: string
 
 permissions: {}
@@ -31,7 +32,13 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Run FuzzParseArgs
+      - name: Run CLI and parser fuzz targets
         env:
-          FUZZTIME: ${{ inputs.fuzztime }}
-        run: go test -fuzz=FuzzParseArgs -fuzztime="$FUZZTIME" ./internal/config
+          FUZZTIME: ${{ inputs.fuzztime || '15s' }}
+        run: |
+          go test -fuzz=FuzzParseArgs -fuzztime="$FUZZTIME" ./internal/config
+          go test -fuzz=FuzzParse -fuzztime="$FUZZTIME" ./internal/pdf
+          go test -fuzz=FuzzParse -fuzztime="$FUZZTIME" ./internal/epub
+          go test -fuzz=FuzzFromBytes -fuzztime="$FUZZTIME" ./internal/archive
+          go test -fuzz=FuzzParse -fuzztime="$FUZZTIME" ./internal/torrent
+          go test -fuzz=FuzzParsePicgrepJSON -fuzztime="$FUZZTIME" ./internal/ocr

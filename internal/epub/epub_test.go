@@ -132,3 +132,14 @@ func TestSniffParseAndRenderEPUB(t *testing.T) {
 		t.Errorf("style block should be stripped from rendered EPUB:\n%s", md)
 	}
 }
+
+func FuzzParse(f *testing.F) {
+	f.Add([]byte("PK\x03\x04not a real epub"))
+	f.Add([]byte(""))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		book, err := ParseReaderAt("fuzz.epub", bytes.NewReader(data), int64(len(data)), true)
+		if err == nil && book != nil {
+			_ = RenderMarkdown(book)
+		}
+	})
+}

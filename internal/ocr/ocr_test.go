@@ -173,3 +173,14 @@ EOF`)
 		t.Fatalf("expected 8 MiB safety limit error, got %v", err)
 	}
 }
+
+func FuzzParsePicgrepJSON(f *testing.F) {
+	f.Add([]byte(`[{"outputs":{"ocr/rapid":{"ocr_spans":[{"text":"Hi","box":[0.1,0.2,0.3,0.4],"conf":0.9}]}}}]`))
+	f.Add([]byte(`[{"matched_boxes":[{"label":"text:Err","box":[-1,2,0.5,0.5],"conf":0.8}]}]`))
+	f.Add([]byte(`[]`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if res, err := parsePicgrepJSON(data, 0.25); err == nil && res != nil {
+			_ = RenderReport("fuzz.png", res)
+		}
+	})
+}
