@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/png"
@@ -17,6 +19,7 @@ import (
 	"github.com/ramayac/filelens/internal/lang/all"
 	"github.com/ramayac/filelens/internal/meta"
 	"github.com/ramayac/filelens/internal/nav"
+	pdfview "github.com/ramayac/filelens/internal/pdf"
 	"github.com/ramayac/filelens/internal/plugin"
 	"github.com/ramayac/filelens/internal/term"
 )
@@ -73,6 +76,32 @@ func buildPNGWithTextChunk(t *testing.T, key, val string) []byte {
 	return out.Bytes()
 }
 
+func buildSimplePDFWithText(text string) []byte {
+	var buf bytes.Buffer
+	var offsets []int
+	buf.WriteString("%PDF-1.4\n")
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	stream := ""
+	if text != "" {
+		stream = fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+	}
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	writeObj(4, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	writeObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefPos)
+	return buf.Bytes()
+}
+
 type customEnricherPlugin struct{}
 
 func (*customEnricherPlugin) ID() string           { return "test_enricher" }
@@ -81,7 +110,7 @@ func (*customEnricherPlugin) Group() string        { return plugin.GroupMetadata
 func (*customEnricherPlugin) DefaultEnabled() bool { return true }
 func (*customEnricherPlugin) OnEnable() error      { return nil }
 func (*customEnricherPlugin) OnDisable()           {}
-func (*customEnricherPlugin) EnrichMeta(_ string, _ []byte, info *meta.Info) {
+func (*customEnricherPlugin) EnrichMeta(_ meta.EnrichTarget, info *meta.Info) {
 	info.Properties["custom_plugin_tag"] = "active"
 }
 
@@ -181,6 +210,16 @@ func TestBuiltinsConfigValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected invalid transform mode to be rejected")
 	}
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"ocr": {Options: map[string]json.RawMessage{"min_conf": json.RawMessage("0.65")}},
+	}); err != nil {
+		t.Fatalf("expected valid ocr min_conf=0.65, got %v", err)
+	}
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"ocr": {Options: map[string]json.RawMessage{"min_conf": json.RawMessage("1.5")}},
+	}); err == nil {
+		t.Fatal("expected out-of-range ocr min_conf=1.5 to fail validation")
+	}
 }
 
 func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
@@ -227,9 +266,28 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 		t.Fatalf("pdf InspectInteractive failed: res=%+v err=%v", pdfRes, err)
 	}
 	vActs := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: pdfPath, DiskPath: pdfPath, Meta: pdfRes.DocMeta, Host: host, Reg: reg})
-	if len(vActs) != 1 || vActs[0].Key != 'v' {
-		t.Fatalf("expected 'v' ViewerAction from pdf_visual, got %+v", vActs)
+	if len(vActs) != 2 || vActs[0].Key != 'v' || vActs[1].Key != 'o' {
+		t.Fatalf("expected 'v' (pdf_visual) and 'o' (ocr) ViewerActions, got %+v", vActs)
 	}
+	// Verify both 'v' and 'o' remain registered and surface actionable hints even when
+	// neither poppler/mupdf nor picgrep is installed (e.g. headless ubuntu-slim CI runners).
+	t.Run("poppler_free_runner", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		noToolRes, err := host.InspectInteractive(newQuitTTY(), pdfTarget, env)
+		if err != nil || !noToolRes.Handled || noToolRes.DocMeta == nil {
+			t.Fatalf("poppler-free pdf InspectInteractive failed: res=%+v err=%v", noToolRes, err)
+		}
+		acts := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: pdfPath, DiskPath: pdfPath, Meta: noToolRes.DocMeta, Host: host, Reg: reg})
+		if len(acts) != 2 || acts[0].Key != 'v' || acts[1].Key != 'o' {
+			t.Fatalf("expected 'v' and 'o' actions without poppler/picgrep, got %+v", acts)
+		}
+		if oc, err := acts[0].Run(newQuitTTY(), cfg, false); err != nil || !strings.Contains(oc.StatusMsg, "pdftoppm") {
+			t.Fatalf("expected pdftoppm hint from 'v', got oc=%+v err=%v", oc, err)
+		}
+		if oc, err := acts[1].Run(newQuitTTY(), cfg, false); err != nil || !strings.Contains(oc.StatusMsg, "picgrep") {
+			t.Fatalf("expected picgrep hint from 'o', got oc=%+v err=%v", oc, err)
+		}
+	})
 
 	// 3. Image inspector (--cat and interactive)
 	pngBytes := buildPNGWithTextChunk(t, "Comment", "hi")
@@ -321,5 +379,132 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 	}
 	if res, err := host.InspectInteractive(newQuitTTY(), epubTarget, env); err != nil || !res.Handled {
 		t.Fatalf("archive InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+}
+
+func TestOCRPluginCatMetaAndViewerActions(t *testing.T) {
+	dir := t.TempDir()
+	fakePicgrep := filepath.Join(dir, "picgrep")
+	script := `#!/bin/sh
+cat <<'EOF'
+[{"path":"p.png","blake3":"b","matched_boxes":[],"outputs":{"ocr/rapid":{"ocr_spans":[{"text":"Hello OCR","box":[0.1,0.1,0.4,0.2],"conf":0.95}]}}}]
+EOF
+`
+	if err := os.WriteFile(fakePicgrep, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FILELENS_PICGREP", fakePicgrep)
+
+	host := NewDefaultHost()
+	reg := all.DefaultRegistry()
+	cfg, err := config.Parse([]string{"--no-color", "--ocr"}, os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Sync(nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	pngBytes := buildPNGWithTextChunk(t, "Comment", "ocr")
+	imgPath := filepath.Join(dir, "ocr.png")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --ocr --cat on image emits plain OCR text
+	imgTarget := plugin.Target{Name: imgPath, DiskPath: imgPath, Head: pngBytes, Size: int64(len(pngBytes)), Regular: true}
+	var catOut bytes.Buffer
+	if ok, err := host.RenderCat(&catOut, imgTarget, plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}); !ok || err != nil || strings.TrimSpace(catOut.String()) != "Hello OCR" {
+		t.Fatalf("image --ocr RenderCat failed: ok=%v err=%v out=%q", ok, err, catOut.String())
+	}
+
+	// 2. -m --ocr enriches metadata via host.MetaExtractOptions() on disk AND in-memory archive entries
+	info, err := meta.ExtractWithOptions(imgPath, nil, reg, host.MetaExtractOptions())
+	if err != nil || info.Properties["ocr_text"] != "Hello OCR" || info.Properties["ocr_pack"] != "ocr/rapid" {
+		t.Fatalf("host.MetaExtractOptions --ocr failed on disk image: info=%+v err=%v", info, err)
+	}
+	memInfo, err := meta.ExtractWithOptions("nested/archive-entry.png", pngBytes, reg, host.MetaExtractOptions())
+	if err != nil || memInfo.Properties["ocr_text"] != "Hello OCR" || memInfo.Properties["ocr_error"] != "" {
+		t.Fatalf("host.MetaExtractOptions --ocr failed on in-memory archive entry: info=%+v err=%v", memInfo, err)
+	}
+
+	// 2b. -m --ocr on PDFs: skips OCR when native text exists; enriches scanned textless PDFs
+	textPDF := buildSimplePDFWithText("Native PDF Text")
+	textPDFInfo, err := meta.ExtractWithOptions("native.pdf", textPDF, reg, host.MetaExtractOptions())
+	if err != nil || textPDFInfo.Properties["ocr_text"] != "" {
+		t.Fatalf("expected native-text PDF not to run OCR, got info=%+v err=%v", textPDFInfo, err)
+	}
+	if pdfview.VisualTool() != "" {
+		scannedPDF := buildSimplePDFWithText("")
+		scannedInfo, err := meta.ExtractWithOptions("scanned.pdf", scannedPDF, reg, host.MetaExtractOptions())
+		if err != nil || scannedInfo.Properties["ocr_text"] != "Hello OCR" || scannedInfo.Properties["ocr_pages"] != "1/1" {
+			t.Fatalf("expected scanned PDF -m --ocr enrichment, got info=%+v err=%v", scannedInfo, err)
+		}
+		var scannedCat bytes.Buffer
+		scannedTarget := plugin.Target{Name: "scanned.pdf", Head: scannedPDF, Data: scannedPDF, Size: int64(len(scannedPDF))}
+		if ok, err := host.RenderCat(&scannedCat, scannedTarget, plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}); !ok || err != nil || !strings.Contains(scannedCat.String(), "Hello OCR") {
+			t.Fatalf("expected scanned PDF --ocr RenderCat via CatOverridePlugin, ok=%v err=%v out=%q", ok, err, scannedCat.String())
+		}
+		// Disabling 'pdf' must skip PDF OCR enrichment cleanly
+		_, _ = host.SetEnabled("pdf", false, "")
+		noPDFInfo, err := meta.ExtractWithOptions("scanned.pdf", scannedPDF, reg, host.MetaExtractOptions())
+		_, _ = host.SetEnabled("pdf", true, "")
+		if err != nil || noPDFInfo.Properties["ocr_text"] != "" {
+			t.Fatalf("expected PDF OCR skipped when pdf plugin disabled, got %+v err=%v", noPDFInfo, err)
+		}
+	}
+
+	// 3. ViewerActions on ViewerImage ('o' pager + 'b' ToggleOverlay)
+	fOut, err := os.CreateTemp(dir, "tty-*.out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fOut.Close()
+	quitTTY := term.NewTestTTY(fOut, term.KeyEvent{Kind: term.KeyRune, Rune: 'q'})
+
+	acts := host.ViewerActions(plugin.ViewerContext{
+		Kind:     plugin.ViewerImage,
+		Name:     imgPath,
+		DiskPath: imgPath,
+		Data:     pngBytes,
+		Host:     host,
+		Reg:      reg,
+	})
+	if len(acts) != 2 || acts[0].Key != 'o' || acts[1].Key != 'b' {
+		t.Fatalf("expected 'o' and 'b' OCR actions on ViewerImage, got %+v", acts)
+	}
+	if _, err := acts[0].Run(quitTTY, cfg, false); err != nil {
+		t.Fatalf("OCR 'o' pager action failed: %v", err)
+	}
+	ann, badge, msg, err := acts[1].ToggleOverlay(image.NewRGBA(image.Rect(0, 0, 20, 20)))
+	if err != nil || ann == nil || badge != "ocr:1" || !strings.Contains(msg, "1 span(s)") {
+		t.Fatalf("OCR 'b' ToggleOverlay failed: badge=%q msg=%q err=%v", badge, msg, err)
+	}
+
+	// 4. ViewerActions on ViewerPDFVisual exposes both 'o' (page OCR pager) and 'b' (page bounding boxes)
+	if pdfview.VisualTool() != "" {
+		pdfPath := filepath.Join(dir, "visual.pdf")
+		if err := os.WriteFile(pdfPath, buildSimplePDFWithText(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pdfActs := host.ViewerActions(plugin.ViewerContext{
+			Kind:       plugin.ViewerPDFVisual,
+			Name:       pdfPath,
+			DiskPath:   pdfPath,
+			PageGetter: func() int { return 1 },
+			Host:       host,
+			Reg:        reg,
+		})
+		if len(pdfActs) != 2 || pdfActs[0].Key != 'o' || pdfActs[1].Key != 'b' {
+			t.Fatalf("expected 'o' and 'b' OCR actions on ViewerPDFVisual, got %+v", pdfActs)
+		}
+		pAnn, pBadge, _, err := pdfActs[1].ToggleOverlay(image.NewRGBA(image.Rect(0, 0, 20, 20)))
+		if err != nil || pAnn == nil || pBadge != "ocr:1" {
+			t.Fatalf("ViewerPDFVisual 'b' ToggleOverlay failed: badge=%q err=%v", pBadge, err)
+		}
+		quitPDFTTY := term.NewTestTTY(fOut, term.KeyEvent{Kind: term.KeyRune, Rune: 'o'})
+		if oc, err := pdfActs[0].Run(quitPDFTTY, cfg, false); err != nil || oc.ExitViewer {
+			t.Fatalf("ViewerPDFVisual 'o' pager return failed: oc=%+v err=%v", oc, err)
+		}
 	}
 }

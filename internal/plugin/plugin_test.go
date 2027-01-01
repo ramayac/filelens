@@ -50,7 +50,7 @@ func (p *stubPlugin) ValidateConfig(pc PluginConfig) error {
 	}
 	return nil
 }
-func (p *stubPlugin) EnrichMeta(_ string, _ []byte, info *meta.Info) {
+func (p *stubPlugin) EnrichMeta(_ meta.EnrichTarget, info *meta.Info) {
 	info.Properties["enriched_by_"+p.id] = "yes"
 }
 
@@ -314,6 +314,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 	pA := &stubPlugin{id: "alpha", title: "Alpha", group: GroupInspectors, defaultOn: true}
 	pB := &stubPlugin{id: "beta", title: "Beta", group: GroupHelpers, defaultOn: true}
 	h := NewHost(pA, pB)
+	h.SetConfigPath(cfgPath)
 
 	// Drive RunDrawer: j (move to beta), k (back to alpha), G (end), g (top),
 	// ? (open help), Esc (close help), y (copy env OSC 52), Space (toggle alpha off & save), P (close drawer)
@@ -328,7 +329,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 		term.KeyEvent{Kind: term.KeyRune, Rune: ' '},
 		term.KeyEvent{Kind: term.KeyRune, Rune: 'P'},
 	)
-	changed, err := RunDrawer(tty, h, cfgPath, config.Default())
+	changed, err := RunDrawer(tty, h, config.Default())
 	if err != nil || !changed {
 		t.Fatalf("expected changed=true err=nil from RunDrawer, got changed=%v err=%v", changed, err)
 	}
@@ -343,7 +344,7 @@ func TestRunDrawerInteractiveKeysAndHooks(t *testing.T) {
 	opts := h.MetaExtractOptions()
 	info := &meta.Info{Properties: make(map[string]string)}
 	for _, fn := range opts.Enrichers {
-		fn("x.txt", nil, info)
+		fn(meta.EnrichTarget{Name: "x.txt"}, info)
 	}
 	if info.Properties["enriched_by_alpha"] != "" || info.Properties["enriched_by_beta"] != "yes" {
 		t.Errorf("unexpected enricher properties: %+v", info.Properties)
@@ -380,13 +381,31 @@ func (*fullHookStub) ViewerActions(_ ViewerContext) []ActionSpec {
 	}}
 }
 
+type catOverrideStub struct {
+	stubPlugin
+}
+
+func (*catOverrideStub) RenderCatOverride(w io.Writer, t Target, _ InspectEnv) (bool, error) {
+	if !strings.HasSuffix(t.Name, ".custom") {
+		return false, nil
+	}
+	_, _ = w.Write([]byte("override-cat"))
+	return true, nil
+}
+
 func TestHostDispatchHooksAndAllToggle(t *testing.T) {
 	fp := &fullHookStub{stubPlugin: stubPlugin{id: "custom", title: "Custom", group: GroupHelpers, defaultOn: true}}
-	h := NewHost(fp)
+	co := &catOverrideStub{stubPlugin: stubPlugin{id: "override", title: "Override", group: GroupHelpers, defaultOn: false}}
+	h := NewHost(fp, co)
 
 	var catBuf bytes.Buffer
 	if ok, err := h.RenderCat(&catBuf, Target{Name: "a.custom"}, InspectEnv{}); !ok || err != nil || catBuf.String() != "custom-cat" {
 		t.Fatalf("RenderCat hook failed: ok=%v err=%v out=%q", ok, err, catBuf.String())
+	}
+	_, _ = h.SetEnabled("override", true, "")
+	catBuf.Reset()
+	if ok, err := h.RenderCat(&catBuf, Target{Name: "a.custom"}, InspectEnv{}); !ok || err != nil || catBuf.String() != "override-cat" {
+		t.Fatalf("CatOverridePlugin hook failed: ok=%v err=%v out=%q", ok, err, catBuf.String())
 	}
 	if res, err := h.InspectInteractive(nil, Target{Name: "a.custom"}, InspectEnv{}); err != nil || !res.Handled {
 		t.Fatalf("InspectInteractive hook failed: %+v %v", res, err)

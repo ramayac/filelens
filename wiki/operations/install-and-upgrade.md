@@ -35,7 +35,7 @@ ln -sf "$(go env GOPATH)/bin/filelens" "$(go env GOPATH)/bin/fl"
 
 ## Install from Release Archive
 
-FileLens ships static `CGO_ENABLED=0` `.tar.gz` archives for 64-bit Linux and macOS (`amd64`). For other architectures, install from source with `go install` or `fl --upgrade --from-source`.
+FileLens ships static `CGO_ENABLED=0` `.tar.gz` archives for 64-bit Linux (`linux/amd64`) only. For macOS or other architectures, install from source with `go install` or `fl --upgrade --from-source`.
 
 ```bash
 tar -xzf filelens_<version>_<os>_<arch>.tar.gz
@@ -63,6 +63,18 @@ brew install poppler
 sudo apt-get install -y --no-install-recommends poppler-utils
 # or: sudo apt-get install -y --no-install-recommends mupdf-tools
 ```
+
+## Optional Local OCR Tool (`picgrep`)
+
+The built-in `ocr` plugin runs [`picgrep`](https://github.com/sunmodza/picgrep) (`picgrep --json --no-auto-install 'text:/./' <image>`) locally with zero telemetry and zero network calls. Install `picgrep` and preload an OCR pack (`ocr/rapid` or `ocr/english`) to unlock `o` searchable OCR text, `b` bounding boxes, and `--ocr` CLI output:
+
+```bash
+brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
+brew install sunmodza/picgrep/picgrep
+picgrep setup
+```
+
+Set `FILELENS_PICGREP=/path/to/picgrep` if the binary is installed outside `$PATH`.
 
 ## Copying Text
 

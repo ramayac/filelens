@@ -15,13 +15,15 @@ func TestParseDefaultsAndEnv(t *testing.T) {
 		"FILELENS_WRAP":         "yes",
 		"FILELENS_MASK_SECRETS": "true",
 		"FILELENS_RAW_ANSI":     "1",
+		"FILELENS_OCR":          "true",
+		"FILELENS_PICGREP":      "/opt/bin/picgrep",
 	}
 	cfg, err := Parse([]string{"main.go"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !cfg.MaskSecrets || !cfg.RawANSI {
-		t.Errorf("expected MaskSecrets and RawANSI from env, got %+v", cfg)
+	if !cfg.MaskSecrets || !cfg.RawANSI || !cfg.OCR || cfg.PicgrepBin != "/opt/bin/picgrep" {
+		t.Errorf("expected MaskSecrets, RawANSI, OCR, and PicgrepBin from env, got %+v", cfg)
 	}
 	if !cfg.NoColor {
 		t.Error("expected NoColor from NO_COLOR")
@@ -116,7 +118,7 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 	u := UsageText("v0.3.0")
 	for _, want := range []string{
 		"--meta", "--json", "--cat", "--lines", "--browse",
-		"--plugins", "--list-plugins",
+		"--ocr", "--plugins", "--list-plugins",
 		"--upgrade", "--from-source", "--require-attestation",
 		"--line-numbers", "--wrap", "--raw-ansi", "--mouse",
 		"--mask-secrets", "--csv-table", "--theme", "--icons", "--tabsize",
@@ -124,7 +126,8 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
 		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
 		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MASK_SECRETS",
-		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_PLUGINS",
+		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_OCR",
+		"FILELENS_PICGREP", "FILELENS_PLUGINS",
 		"FILELENS_CONFIG", "FILELENS_MEM_LIMIT",
 	} {
 		if !strings.Contains(u, want) {

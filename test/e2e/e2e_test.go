@@ -808,3 +808,133 @@ func TestE2EPluginSystemDrawerPersistenceAndCLIOverrides(t *testing.T) {
 		t.Fatalf("expected --plugins csv_table to override config.json, err=%v out=\n%s", err, overrideOut)
 	}
 }
+
+func TestE2EOCRPluginPicgrepInteractiveBoxesCatAndMeta(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	xdgDir := t.TempDir()
+
+	// Create deterministic fake picgrep binary emitting realistic RapidOCR JSON spans
+	fakePicgrep := filepath.Join(dir, "picgrep")
+	script := `#!/bin/sh
+cat <<'EOF'
+[
+  {
+    "path": "screen.png",
+    "blake3": "deadbeef",
+    "matched_boxes": [],
+    "outputs": {
+      "ocr/english": {
+        "ocr_spans": [
+          {"text": "Error 500", "box": [0.08, 0.06, 0.42, 0.14], "conf": 0.97},
+          {"text": "INV-9042",  "box": [0.60, 0.80, 0.88, 0.88], "conf": 0.93}
+        ]
+      }
+    }
+  }
+]
+EOF
+`
+	if err := os.WriteFile(fakePicgrep, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	pngPath := filepath.Join(dir, "screenshot.png")
+	var pb bytes.Buffer
+	_ = png.Encode(&pb, image.NewRGBA(image.Rect(0, 0, 32, 24)))
+	if err := os.WriteFile(pngPath, pb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ocrEnv := []string{
+		"XDG_CONFIG_HOME=" + xdgDir,
+		"FILELENS_PICGREP=" + fakePicgrep,
+	}
+
+	// 1. --ocr --cat emits clean reading-order OCR text lines for Unix pipes
+	catCmd := exec.Command(bin, "--no-color", "--ocr", "--cat", pngPath)
+	catCmd.Env = append(os.Environ(), ocrEnv...)
+	catOut, err := catCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--ocr --cat failed: %v\n%s", err, catOut)
+	}
+	if !strings.Contains(string(catOut), "Error 500") || !strings.Contains(string(catOut), "INV-9042") {
+		t.Fatalf("unexpected --ocr --cat output:\n%s", catOut)
+	}
+
+	// 2. -m --ocr --json enriches image metadata with ocr_backend, ocr_pack, ocr_spans, ocr_regions, and ocr_text
+	metaCmd := exec.Command(bin, "-m", "--ocr", "--json", pngPath)
+	metaCmd.Env = append(os.Environ(), ocrEnv...)
+	metaOut, err := metaCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("-m --ocr --json failed: %v\n%s", err, metaOut)
+	}
+	for _, want := range []string{`"ocr_backend": "picgrep"`, `"ocr_pack": "ocr/english"`, `"ocr_spans": "2"`, `@top-left`, `INV-9042`} {
+		if !strings.Contains(string(metaOut), want) {
+			t.Errorf("-m --ocr --json missing %s:\n%s", want, metaOut)
+		}
+	}
+
+	// 3. Interactive image viewer: 'b' toggles picgrep bounding-box overlay, 'o' opens searchable OCR text pager
+	s := startPTYWithEnv(t, ocrEnv, "--no-color", pngPath)
+	s.waitFor("o:ocr", 2*time.Second)
+	s.waitFor("b:box", 2*time.Second)
+
+	// Toggle bounding boxes ON -> shows [ocr:2] badge and status message
+	s.send("b")
+	s.waitFor("OCR boxes: 2 span(s) via picgrep", 2*time.Second)
+	s.send("b")
+	s.waitFor("overlay hidden", 2*time.Second)
+
+	// Open searchable OCR pager with 'o', search for /INV-9042, return to image with 'o', quit with 'q'
+	s.send("o")
+	s.waitFor("Detected Spans", 2*time.Second)
+	s.waitFor("@top-left", 2*time.Second)
+	s.send("/INV-9042\r")
+	s.waitFor("[1/2]", 2*time.Second)
+	s.send("o")
+	s.waitFor("screenshot.png", 2*time.Second)
+	s.send("q")
+	s.waitExit(2 * time.Second)
+
+	// 4. Scanned PDF: -m --ocr --json, --ocr --cat, and visual PDF 'b' boxes + 'P' drawer page preservation
+	if _, err := exec.LookPath("pdftoppm"); err == nil {
+		scanPDFPath := filepath.Join(dir, "scanned.pdf")
+		scanRaw := "%PDF-1.4\n" +
+			"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+			"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n" +
+			"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+			"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+			"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+		if err := os.WriteFile(scanPDFPath, []byte(scanRaw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		pdfMetaCmd := exec.Command(bin, "-m", "--ocr", "--json", scanPDFPath)
+		pdfMetaCmd.Env = append(os.Environ(), ocrEnv...)
+		pdfMetaOut, err := pdfMetaCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("scanned PDF -m --ocr --json failed: %v\n%s", err, pdfMetaOut)
+		}
+		for _, want := range []string{`"ocr_pages": "2/2"`, `"ocr_spans": "4"`, `INV-9042`} {
+			if !strings.Contains(string(pdfMetaOut), want) {
+				t.Errorf("scanned PDF -m --ocr --json missing %s:\n%s", want, pdfMetaOut)
+			}
+		}
+
+		sp := startPTYWithEnv(t, append(ocrEnv, "FILELENS_OCR=1"), "--no-color", scanPDFPath)
+		sp.waitFor("v:visual", 2*time.Second)
+		sp.send("v")
+		sp.waitFor("[Page 1/2]", 3*time.Second)
+		sp.send("n")
+		sp.waitFor("[Page 2/2]", 3*time.Second)
+		sp.send("b")
+		sp.waitFor("OCR boxes: 2 span(s) via picgrep", 3*time.Second)
+		sp.send("P")
+		sp.waitFor("FileLens Plugins & Mods", 2*time.Second)
+		sp.send("P")
+		sp.waitFor("[Page 2/2]", 3*time.Second)
+		sp.send("q")
+		sp.waitExit(2 * time.Second)
+	}
+}

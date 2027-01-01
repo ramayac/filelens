@@ -10,7 +10,7 @@ FileLens is a fast, tiny, strictly **read-only** Go terminal file viewer (`less`
 - Read-only `.zip` and ISO 9660 (`.iso`) inspection with in-memory drill-down (`internal/archive`, capped at 100,000 entries and 32 MiB per previewed entry).
 - Pure-Go EPUB book reader (`internal/epub`) with OPF metadata, spine chapters, XHTML-to-Markdown rendering, automatic word wrap, and `v` cover art view.
 - Pure-Go PDF text/metadata extractor (`internal/pdf` + `internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual pages.
-- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`, `z` scale modes, `100` MP pixel-bomb guard) (`internal/image`).
+- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`, `z` scale modes, `100` MP pixel-bomb guard) (`internal/image`) with optional `picgrep`-backed OCR text & bounding-box overlay (`internal/ocr`).
 - Pure-Go MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tag + cover-art viewer (`internal/audio`).
 - Unified `-m` / `--meta` (+ `--json`) metadata mode across EPUB, PDF, audio, images (EXIF/PNG chunks), zip/ISO archives, torrents, and text/code (`internal/meta`).
 - Runtime CPU/RAM/loop safeguards (`internal/guard`: `FILELENS_MEM_LIMIT`, `16 MiB` transform cap, `--debug` stall watchdog).
@@ -41,7 +41,7 @@ internal/
   pager/                   # Viewport, scrolling, word wrap, smartcase search, filter, live reload
   guard/                   # Soft heap cap (FILELENS_MEM_LIMIT), transform cap, --debug stall watchdog
   plugin/                  # In-process PluginHost, XDG config.json (0600), and 'P' Plugins drawer
-    builtins/              # Built-in Inspector, Transform, ViewerAction, and MetaEnricher plugins
+    builtins/              # Built-in Inspector, CatOverride, Transform, ViewerAction, and MetaEnricher plugins
   epub/                    # Zero-dep pure-Go EPUB reader (OPF, XHTML-to-Markdown, cover art)
   pdf/                     # Pure-Go PDF parser (internal/pdf/gopdf) + poppler/mupdf visual pages
   lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
@@ -54,6 +54,7 @@ internal/
   upgrade/                 # Fail-closed self-upgrade (SHA-256 + gh attestation + downgrade guard)
   archive/                 # Read-only archive/zip Central Directory inspector + drill-down
   image/                   # Kitty Graphics + 24-bit TrueColor half-block renderer
+  ocr/                     # Optional picgrep-backed local ONNX OCR, @region tags & box overlay
   audio/                   # Zero-dep MP3 & FLAC header/tag/cover-art parsers
   meta/                    # Unified metadata extractor (EXIF, PNG, audio, zip, text) + JSON/table
   hex/                     # Canonical hex + ASCII dump fallback for binary files

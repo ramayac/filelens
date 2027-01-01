@@ -11,6 +11,7 @@ sources:
   - file: internal/fsnav/fsnav.go
   - file: internal/fsnav/stress_test.go
   - file: internal/image/image.go
+  - file: internal/ocr/ocr.go
   - file: internal/pdf/pdf.go
   - file: internal/pdf/gopdf/ps.go
   - file: internal/epub/epub.go
@@ -34,7 +35,7 @@ FileLens enforces strict bounds to prevent infinite loops, high CPU usage, and m
 - **Stall watchdog (`internal/guard/guard.go`):** When `--debug` is active, `WatchOperation` monitors long parses (`pdf.Parse`, `epub.Parse`). If an operation exceeds 5 seconds, it logs `runtime/metrics` CPU/heap readings and goroutine stacks to `stderr`.
 - **Image pixel-bomb guard (`internal/image/image.go`):** `DecodeSafe` checks dimensions with `image.DecodeConfig` before `image.Decode` and rejects images above `100` megapixels (`MaxImagePixels`).
 - **Transformer size cap (`internal/guard/guard.go`):** Full-buffer formatters (such as JSON pretty-print and CSV tables) skip buffers larger than `16 MiB` (`MaxTransformBytes`).
-- **Subprocess timeouts (`internal/pdf/pdf.go`):** External tools (`pdfinfo`, `pdftotext`, `pdftoppm`, `mutool`) run with a 10-second `exec.CommandContext` timeout.
+- **Subprocess timeouts and bounded pipes (`internal/pdf/pdf.go`, `internal/ocr/ocr.go`):** PDF helper tools (`pdfinfo`, `pdftotext`, `pdftoppm`, `mutool`) run with a 10-second `exec.CommandContext` timeout. `picgrep` OCR runs with `--no-auto-install`, a 20-second timeout, and concurrent bounded stdout (`8 MiB`) and stderr (`64 KiB`) pipe draining.
 - **PDF lexer and interpreter loop guards (`internal/pdf/gopdf/`):** `buffer.reload()` marks `eof = true` on any zero-byte read error, and `Interpret` stops after `2,000,000` tokens (`maxInterpretTokens`).
 - **Archive, stream, and book caps:** `64 MiB` for `.gz` and FIFO reads, `100,000` entries for directories and archives, `32 MiB` for zip entry previews and EPUB text, `500` chapters for EPUBs, `500` pages for PDF text, and `1 MiB` for hex dumps.
 - **Sparse line index and instant open (`internal/buffer/buffer.go`):** Files above `64 MiB` use a `64`-line stride index (`64x` less RAM). `mmap` files index the first `4 MiB` synchronously and finish the rest in a cancellable background goroutine.

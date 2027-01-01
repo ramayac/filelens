@@ -264,15 +264,16 @@ func VisualTool() string {
 	return ""
 }
 
-// RenderPagePNG renders a 1-based PDF page to PNG bytes using pdftoppm or mutool.
-func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
+// WithRenderedPagePNG renders a 1-based PDF page to a temporary PNG file via pdftoppm or mutool,
+// invokes fn with the rendered PNG path, and removes the temporary directory before returning.
+func WithRenderedPagePNG(pdfPath string, page int, fn func(pngPath string) error) error {
 	tool := VisualTool()
 	if tool == "" {
-		return nil, errors.New("install pdftoppm (poppler) or mutool (mupdf) for visual PDF mode")
+		return errors.New("install pdftoppm (poppler) or mutool (mupdf) for visual PDF mode")
 	}
 	tmpDir, err := os.MkdirTemp("", "filelens-pdf-*")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
@@ -290,51 +291,56 @@ func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
 		cmd = exec.CommandContext(ctx, "mutool", "draw", "-F", "png", "-r", "150", "-o", outPNG, pdfPath, pageStr) // #nosec G204 -- fixed mutool binary with timeout
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s failed: %w (%s)", tool, err, strings.TrimSpace(string(out)))
 	}
-	return os.ReadFile(outPNG)
+	return fn(outPNG)
 }
 
-// RunVisual renders PDF pages visually via Kitty Graphics Protocol or TrueColor half-blocks.
-func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
-	return RunVisualWithExtras(tty, pdfPath, doc, cfg, multiFile, nil)
+// RenderPagePNG renders a 1-based PDF page to PNG bytes using pdftoppm or mutool.
+func RenderPagePNG(pdfPath string, page int) ([]byte, error) {
+	var data []byte
+	err := WithRenderedPagePNG(pdfPath, page, func(pngPath string) error {
+		var rerr error
+		data, rerr = os.ReadFile(pngPath) // #nosec G304 -- outPNG inside freshly created 0700 MkdirTemp
+		return rerr
+	})
+	return data, err
 }
 
-// RunVisualWithExtras renders PDF pages visually with optional plugin-contributed ExtraKeys.
-func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
+// RunVisualAtPage renders PDF pages visually starting at *pagePtr (1-based), updating *pagePtr
+// as the user navigates so sub-views (like 'o' page OCR) know and preserve the active page.
+func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
 	if doc.NumPages <= 0 {
 		return nav.BrowseSwitchToText, nil
 	}
 	curPage := 1
+	if pagePtr != nil && *pagePtr >= 1 && *pagePtr <= doc.NumPages {
+		curPage = *pagePtr
+	}
+	syncPage := func(next int) {
+		curPage = next
+		if pagePtr != nil {
+			*pagePtr = curPage
+		}
+	}
+	syncPage(curPage)
 	cachedPage := 0
 	var cachedImg image.Image
 	var cachedKittyB64 string
 	isKitty := imageview.DetectProtocol() == imageview.ProtocolKitty && !cfg.NoColor
 
-	helpLines := []string{
-		"n / p, j / k     Next / previous page",
-		"g / G            First / last page",
-		"z                Cycle scale mode (fit, wide, orig)",
-		"v                Switch back to text view",
-		"y                Copy file path (OSC 52)",
-		"← / →            Prev / next sibling (Browse Mode)",
-		"Home / u         Parent folder (Browse Mode)",
-	}
-	for _, ek := range extraKeys {
-		if ek.HelpLine != "" {
-			helpLines = append(helpLines, ek.HelpLine)
-		}
-	}
-	if multiFile {
-		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
-	}
-	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
-	helpLines = append(helpLines, "q / Esc          Quit")
-
 	return imageview.RunViewer(tty, cfg, imageview.ViewerSpec{
-		Path:       pdfPath,
-		HelpTitle:  "Visual PDF Help",
-		HelpLines:  helpLines,
+		Path:      pdfPath,
+		HelpTitle: "Visual PDF Help",
+		HelpLines: []string{
+			"n / p, j / k     Next / previous page",
+			"g / G            First / last page",
+			"z                Cycle scale mode (fit, wide, orig)",
+			"v                Switch back to text view",
+			"y                Copy file path (OSC 52)",
+			"← / →            Prev / next sibling (Browse Mode)",
+			"Home / u         Parent folder (Browse Mode)",
+		},
 		ExtraKeys:  extraKeys,
 		UpIsParent: false,
 		MultiFile:  multiFile,
@@ -359,26 +365,29 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 			}
 			return nil
 		},
-		RenderBody: func(dst *bytes.Buffer, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
-			imageview.WriteFrameCached(dst, cachedImg, cachedKittyB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
-			hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
+		BaseImage: func() (image.Image, string) {
+			return cachedImg, cachedKittyB64
+		},
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge, extraHints string, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
+			imageview.WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
+			hints := "?:help  n/p:page  z:size  y:copy" + extraHints + "  v:text  q:quit"
 			if cfg.Browse {
-				hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+				hints = "?:help  n/p:page  z:size  y:copy" + extraHints + "  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
 			}
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			return fmt.Sprintf(" %s [Page %d/%d] [%s] │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, hints)
+			return fmt.Sprintf(" %s [Page %d/%d] [%s]%s │ %s", filepath.Base(pdfPath), curPage, doc.NumPages, scaleMode, overlayBadge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *imageview.ScaleMode) (nav.BrowseAction, bool) {
 			switch ev.Kind {
 			case term.KeyPgDn, term.KeyDown:
 				if curPage < doc.NumPages {
-					curPage++
+					syncPage(curPage + 1)
 				}
 			case term.KeyPgUp, term.KeyUp:
 				if curPage > 1 {
-					curPage--
+					syncPage(curPage - 1)
 				}
 			case term.KeyRune:
 				switch ev.Rune {
@@ -386,16 +395,16 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 					return nav.BrowseSwitchToText, true
 				case 'n', ' ', 'j':
 					if curPage < doc.NumPages {
-						curPage++
+						syncPage(curPage + 1)
 					}
-				case 'p', 'b', 'k':
+				case 'p', 'k':
 					if curPage > 1 {
-						curPage--
+						syncPage(curPage - 1)
 					}
 				case 'g':
-					curPage = 1
+					syncPage(1)
 				case 'G':
-					curPage = doc.NumPages
+					syncPage(doc.NumPages)
 				}
 			}
 			return nav.BrowseQuit, false

@@ -32,6 +32,9 @@ Pane mode: print 1-based inclusive line range M\-N and exit.
 .B \-\-list\-plugins
 List registered plugins, groups, and config state (or JSON with \fB\-\-json\fR), then exit.
 .TP
+.B \-\-ocr
+Extract OCR text via \fBpicgrep\fR on images and scanned PDFs in \fB\-\-cat\fR and \fB\-m\fR/\fB\-\-meta\fR modes.
+.TP
 .BI \-\-plugins " LIST"
 Comma-separated plugin overrides (e.g. \fBepub,\-csv_table\fR; \fBnone\fR disables all).
 .TP
@@ -87,10 +90,11 @@ Print version and exit.
 \fBn/N\fR next/prev match, \fBf\fR filter lines (\fBEsc\fR clears focus/filter/search), \fBTab/Enter\fR follow link,
 \fB{/}\fR prev/next CLI file, \fBHome/Ctrl-O\fR back or parent dir, \fBu\fR parent dir, \fBl\fR line numbers,
 \fBw\fR word wrap, \fBp\fR JSON pretty, \fBt\fR CSV table, \fBS\fR mask .env secrets,
-\fBv\fR visual Mermaid/PDF/EPUB cover, \fBz\fR cycle image/PDF scale (\fBfit\fR/\fBwide\fR/\fBorig\fR),
+\fBv\fR visual Mermaid/PDF/EPUB cover, \fBo\fR image/PDF OCR text, \fBb\fR image/visual-PDF OCR bounding boxes,
+\fBz\fR cycle image/PDF scale (\fBfit\fR/\fBwide\fR/\fBorig\fR),
 \fBc\fR NFO CP437 decode, \fBP\fR Plugins & Mods drawer, \fB?\fR help overlay, \fBy\fR copy path (OSC 52), \fBi\fR dir info popup, \fBq\fR quit.
 .SH ENVIRONMENT
 \fBNO_COLOR\fR, \fBFILELENS_THEME\fR, \fBFILELENS_TABSIZE\fR, \fBFILELENS_MOUSE\fR,
 \fBFILELENS_LINE_NUMBERS\fR, \fBFILELENS_WRAP\fR, \fBFILELENS_BROWSE\fR,
 \fBFILELENS_CSV_TABLE\fR, \fBFILELENS_MASK_SECRETS\fR, \fBFILELENS_RAW_ANSI\fR,
-\fBFILELENS_ICONS\fR, \fBFILELENS_PLUGINS\fR, \fBFILELENS_CONFIG\fR, \fBFILELENS_MEM_LIMIT\fR (MiB, default 512).
+\fBFILELENS_ICONS\fR, \fBFILELENS_OCR\fR, \fBFILELENS_PICGREP\fR, \fBFILELENS_PLUGINS\fR, \fBFILELENS_CONFIG\fR, \fBFILELENS_MEM_LIMIT\fR (MiB, default 512).

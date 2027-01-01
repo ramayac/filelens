@@ -3,10 +3,11 @@ package plugin
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"io"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 
 	"github.com/ramayac/filelens/internal/config"
 	"github.com/ramayac/filelens/internal/lang"
@@ -25,8 +26,8 @@ const (
 )
 
 // PluginConfig holds common and plugin-specific settings under config.json "plugins.<id>".
-// Options stores arbitrary plugin-defined JSON keys so future plugins (e.g. ocr) never
-// require schema changes to Config.
+// Options stores arbitrary plugin-defined JSON keys (e.g. plugins.ocr.options.min_conf)
+// without requiring schema changes to PluginConfig.
 type PluginConfig struct {
 	Enabled *bool                      `json:"enabled,omitempty"`
 	Mode    string                     `json:"mode,omitempty"`
@@ -112,6 +113,12 @@ type InspectorPlugin interface {
 	RenderCat(w io.Writer, t Target, env InspectEnv) (handled bool, err error)
 }
 
+// CatOverridePlugin is an optional hook for helper plugins (such as ocr) that
+// override --cat / --lines output for matching targets when requested by config/flags.
+type CatOverridePlugin interface {
+	RenderCatOverride(w io.Writer, t Target, env InspectEnv) (handled bool, err error)
+}
+
 // TransformPlugin is an optional hook for plugins that contribute key-toggled
 // (and optionally auto-applied) buffer view transformations in the pager.
 type TransformPlugin interface {
@@ -133,14 +140,15 @@ const (
 
 // ViewerContext describes the currently displayed view for ViewerActionPlugins.
 type ViewerContext struct {
-	Kind     ViewerKind
-	Name     string
-	DiskPath string
-	Language lang.Language
-	Data     []byte
-	Meta     any
-	Host     *Host
-	Reg      *lang.Registry
+	Kind       ViewerKind
+	Name       string
+	DiskPath   string
+	Language   lang.Language
+	Data       []byte
+	Meta       any
+	PageGetter func() int // optional 1-based current page accessor for multi-page visual viewers
+	Host       *Host
+	Reg        *lang.Registry
 }
 
 // ActionOutcome describes what happened after a ViewerActionPlugin shortcut ran.
@@ -151,11 +159,13 @@ type ActionOutcome struct {
 }
 
 // ActionSpec binds a single key shortcut contributed by an enabled ViewerActionPlugin.
+// Either Run (action/sub-view) or ToggleOverlay (in-place image overlay such as OCR boxes) is set.
 type ActionSpec struct {
-	Key      rune
-	Hint     string
-	HelpLine string
-	Run      func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
+	Key           rune
+	Hint          string
+	HelpLine      string
+	Run           func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
+	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }
 
 // ViewerActionPlugin is an optional hook for plugins that contribute keybindings
@@ -168,41 +178,36 @@ type ViewerActionPlugin interface {
 // MetaEnricherPlugin is an optional hook for plugins that add properties or tags
 // during unified metadata extraction (-m / --json / directory 'i' spot / image 'm').
 type MetaEnricherPlugin interface {
-	EnrichMeta(path string, head []byte, info *meta.Info)
+	EnrichMeta(t meta.EnrichTarget, info *meta.Info)
 }
 
 type entry struct {
 	plugin  Plugin
-	enabled atomic.Bool
+	enabled bool
 	cfg     PluginConfig
 }
 
-func (e *entry) info() PluginInfo {
-	st := ""
-	if sp, ok := e.plugin.(StatusProvider); ok {
-		st = sp.Status()
-	}
-	return PluginInfo{
-		ID:             e.plugin.ID(),
-		Title:          e.plugin.Title(),
-		Group:          e.plugin.Group(),
-		Enabled:        e.enabled.Load(),
-		DefaultEnabled: e.plugin.DefaultEnabled(),
-		Status:         st,
-	}
+type entrySnapshot struct {
+	plugin  Plugin
+	enabled bool
+	cfg     PluginConfig
 }
 
 // Host manages plugin registration, enable/disable transitions with rollback,
 // XDG config validation, and opt-in capability hook dispatch.
 type Host struct {
-	entries []*entry
-	byID    map[string]*entry
+	mu        sync.RWMutex
+	entries   []*entry
+	byID      map[string]*entry
+	activeCfg config.Config
+	cfgPath   string
 }
 
 // NewHost creates a Host populated with plugins in deterministic registration order.
 func NewHost(plugins ...Plugin) *Host {
 	h := &Host{
-		byID: make(map[string]*entry, len(plugins)),
+		byID:      make(map[string]*entry, len(plugins)),
+		activeCfg: config.Default(),
 	}
 	for _, p := range plugins {
 		h.Register(p)
@@ -216,24 +221,60 @@ func (h *Host) Register(p Plugin) {
 		return
 	}
 	id := p.ID()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if _, exists := h.byID[id]; exists {
 		panic("duplicate plugin ID: " + id)
 	}
-	e := &entry{plugin: p}
-	e.enabled.Store(p.DefaultEnabled())
+	e := &entry{plugin: p, enabled: p.DefaultEnabled()}
 	h.entries = append(h.entries, e)
 	h.byID[id] = e
 }
 
+func (h *Host) snapshots() []entrySnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]entrySnapshot, len(h.entries))
+	for i, e := range h.entries {
+		out[i] = entrySnapshot{
+			plugin:  e.plugin,
+			enabled: e.enabled,
+			cfg:     e.cfg,
+		}
+	}
+	return out
+}
+
+func snapshotInfo(p Plugin, enabled bool) PluginInfo {
+	st := ""
+	if sp, ok := p.(StatusProvider); ok {
+		st = sp.Status()
+	}
+	return PluginInfo{
+		ID:             p.ID(),
+		Title:          p.Title(),
+		Group:          p.Group(),
+		Enabled:        enabled,
+		DefaultEnabled: p.DefaultEnabled(),
+		Status:         st,
+	}
+}
+
 // KnownIDs returns a sorted comma-separated list of registered plugin IDs.
 func (h *Host) KnownIDs() string {
-	if h == nil || len(h.entries) == 0 {
+	if h == nil {
+		return "none"
+	}
+	h.mu.RLock()
+	if len(h.entries) == 0 {
+		h.mu.RUnlock()
 		return "none"
 	}
 	ids := make([]string, 0, len(h.entries))
 	for _, e := range h.entries {
 		ids = append(ids, e.plugin.ID())
 	}
+	h.mu.RUnlock()
 	slices.Sort(ids)
 	return strings.Join(ids, ", ")
 }
@@ -243,7 +284,9 @@ func (h *Host) Has(id string) bool {
 	if h == nil {
 		return false
 	}
+	h.mu.RLock()
 	_, ok := h.byID[id]
+	h.mu.RUnlock()
 	return ok
 }
 
@@ -252,8 +295,11 @@ func (h *Host) IsEnabled(id string) bool {
 	if h == nil {
 		return false
 	}
+	h.mu.RLock()
 	e, ok := h.byID[id]
-	return ok && e.enabled.Load()
+	enabled := ok && e.enabled
+	h.mu.RUnlock()
+	return enabled
 }
 
 // PluginConfig returns the loaded PluginConfig block for id, if any.
@@ -261,20 +307,68 @@ func (h *Host) PluginConfig(id string) PluginConfig {
 	if h == nil {
 		return PluginConfig{}
 	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if e, ok := h.byID[id]; ok {
 		return e.cfg
 	}
 	return PluginConfig{}
 }
 
+// Config returns the active CLI/env Config last synchronized into Host.
+func (h *Host) Config() config.Config {
+	if h == nil {
+		return config.Default()
+	}
+	h.mu.RLock()
+	cfg := h.activeCfg
+	h.mu.RUnlock()
+	return cfg
+}
+
+// SetConfig updates the active CLI/env Config stored on Host.
+func (h *Host) SetConfig(cfg config.Config) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.activeCfg = cfg
+	h.mu.Unlock()
+}
+
+// ConfigPath returns the XDG config.json persistence path associated with Host.
+func (h *Host) ConfigPath() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.RLock()
+	p := h.cfgPath
+	h.mu.RUnlock()
+	return p
+}
+
+// SetConfigPath associates an XDG config.json persistence path with Host.
+func (h *Host) SetConfigPath(path string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.cfgPath = path
+	h.mu.Unlock()
+}
+
 // Infos returns immutable snapshots of all registered plugins in registration order.
 func (h *Host) Infos() []PluginInfo {
-	if h == nil || len(h.entries) == 0 {
+	if h == nil {
 		return nil
 	}
-	out := make([]PluginInfo, 0, len(h.entries))
-	for _, e := range h.entries {
-		out = append(out, e.info())
+	snaps := h.snapshots()
+	if len(snaps) == 0 {
+		return nil
+	}
+	out := make([]PluginInfo, 0, len(snaps))
+	for _, s := range snaps {
+		out = append(out, snapshotInfo(s.plugin, s.enabled))
 	}
 	return out
 }
@@ -284,14 +378,14 @@ func (h *Host) ExportEnvSpec() string {
 	if h == nil {
 		return "FILELENS_PLUGINS="
 	}
+	snaps := h.snapshots()
 	var parts []string
-	for _, e := range h.entries {
-		cur := e.enabled.Load()
-		if cur != e.plugin.DefaultEnabled() {
-			if cur {
-				parts = append(parts, e.plugin.ID())
+	for _, s := range snaps {
+		if s.enabled != s.plugin.DefaultEnabled() {
+			if s.enabled {
+				parts = append(parts, s.plugin.ID())
 			} else {
-				parts = append(parts, "-"+e.plugin.ID())
+				parts = append(parts, "-"+s.plugin.ID())
 			}
 		}
 	}
@@ -302,11 +396,17 @@ func (h *Host) ExportEnvSpec() string {
 // and invokes each plugin's optional ConfigValidator.
 func (h *Host) ValidateConfigs(configs map[string]PluginConfig) error {
 	for id, pc := range configs {
+		h.mu.RLock()
 		e, ok := h.byID[id]
+		var p Plugin
+		if ok {
+			p = e.plugin
+		}
+		h.mu.RUnlock()
 		if !ok {
 			return fmt.Errorf("plugins.%s: unknown plugin (registered: %s)", id, h.KnownIDs())
 		}
-		if v, ok := e.plugin.(ConfigValidator); ok {
+		if v, ok := p.(ConfigValidator); ok {
 			if err := v.ValidateConfig(pc); err != nil {
 				return fmt.Errorf("plugins.%s: %w", id, err)
 			}
@@ -342,9 +442,14 @@ func (h *Host) Sync(fileConfigs map[string]PluginConfig, cfg config.Config) erro
 		return err
 	}
 
-	desired := make(map[string]bool, len(h.entries))
-	for _, e := range h.entries {
+	h.mu.Lock()
+	h.activeCfg = cfg
+	entries := slices.Clone(h.entries)
+	desired := make(map[string]bool, len(entries))
+	curStates := make(map[string]bool, len(entries))
+	for _, e := range entries {
 		id := e.plugin.ID()
+		curStates[id] = e.enabled
 		want := e.plugin.DefaultEnabled()
 		if fc, ok := fileConfigs[id]; ok {
 			e.cfg = fc
@@ -356,16 +461,21 @@ func (h *Host) Sync(fileConfigs map[string]PluginConfig, cfg config.Config) erro
 		}
 		desired[id] = want
 	}
-
-	// Explicit FILELENS_PLUGINS and --plugins overrides in order.
 	for _, t := range cfg.PluginToggles {
 		if t.ID == "all" {
-			for _, e := range h.entries {
+			for _, e := range entries {
 				desired[e.plugin.ID()] = t.Enabled
 			}
 			continue
 		}
 		desired[t.ID] = t.Enabled
+	}
+	h.mu.Unlock()
+
+	setEntryEnabled := func(e *entry, val bool) {
+		h.mu.Lock()
+		e.enabled = val
+		h.mu.Unlock()
 	}
 
 	type transition struct {
@@ -373,37 +483,38 @@ func (h *Host) Sync(fileConfigs map[string]PluginConfig, cfg config.Config) erro
 		prev bool
 	}
 	var applied []transition
-	for _, e := range h.entries {
-		want := desired[e.plugin.ID()]
-		cur := e.enabled.Load()
+	for _, e := range entries {
+		id := e.plugin.ID()
+		want := desired[id]
+		cur := curStates[id]
 		if want == cur {
 			if want {
 				if err := e.plugin.OnEnable(); err != nil {
-					e.enabled.Store(false)
-					return fmt.Errorf("enable plugin %q: %w", e.plugin.ID(), err)
+					setEntryEnabled(e, false)
+					return fmt.Errorf("enable plugin %q: %w", id, err)
 				}
 			}
 			continue
 		}
 		if want {
-			e.enabled.Store(true)
+			setEntryEnabled(e, true)
 			if err := e.plugin.OnEnable(); err != nil {
-				e.enabled.Store(false)
+				setEntryEnabled(e, false)
 				for i := len(applied) - 1; i >= 0; i-- {
 					tr := applied[i]
 					if tr.prev {
-						tr.e.enabled.Store(true)
+						setEntryEnabled(tr.e, true)
 						_ = tr.e.plugin.OnEnable()
 					} else {
 						tr.e.plugin.OnDisable()
-						tr.e.enabled.Store(false)
+						setEntryEnabled(tr.e, false)
 					}
 				}
-				return fmt.Errorf("enable plugin %q: %w", e.plugin.ID(), err)
+				return fmt.Errorf("enable plugin %q: %w", id, err)
 			}
 		} else {
 			e.plugin.OnDisable()
-			e.enabled.Store(false)
+			setEntryEnabled(e, false)
 		}
 		applied = append(applied, transition{e: e, prev: cur})
 	}
@@ -416,21 +527,33 @@ func (h *Host) SetEnabled(id string, enabled bool, persistPath string) (PluginIn
 	if h == nil {
 		return PluginInfo{}, fmt.Errorf("plugin host is not initialized")
 	}
+	h.mu.RLock()
 	e, ok := h.byID[id]
+	var prev bool
+	if ok {
+		prev = e.enabled
+	}
+	h.mu.RUnlock()
 	if !ok {
 		return PluginInfo{}, fmt.Errorf("unknown plugin %q (registered: %s)", id, h.KnownIDs())
 	}
-	prev := e.enabled.Load()
+
+	setEntryEnabled := func(val bool) {
+		h.mu.Lock()
+		e.enabled = val
+		h.mu.Unlock()
+	}
+
 	if enabled != prev {
 		if enabled {
-			e.enabled.Store(true)
+			setEntryEnabled(true)
 			if err := e.plugin.OnEnable(); err != nil {
-				e.enabled.Store(false)
+				setEntryEnabled(false)
 				return PluginInfo{}, fmt.Errorf("enable plugin %q: %w", id, err)
 			}
 		} else {
 			e.plugin.OnDisable()
-			e.enabled.Store(false)
+			setEntryEnabled(false)
 		}
 	}
 	if persistPath != "" {
@@ -438,19 +561,21 @@ func (h *Host) SetEnabled(id string, enabled bool, persistPath string) (PluginIn
 			// Roll back live transition if atomic disk save fails.
 			if enabled != prev {
 				if prev {
-					e.enabled.Store(true)
+					setEntryEnabled(true)
 					_ = e.plugin.OnEnable()
 				} else {
 					e.plugin.OnDisable()
-					e.enabled.Store(false)
+					setEntryEnabled(false)
 				}
 			}
 			return PluginInfo{}, err
 		}
 	}
 	val := enabled
+	h.mu.Lock()
 	e.cfg.Enabled = &val
-	return e.info(), nil
+	h.mu.Unlock()
+	return snapshotInfo(e.plugin, enabled), nil
 }
 
 // Toggle flips plugin id's live state and optionally persists it to persistPath.
@@ -458,11 +583,17 @@ func (h *Host) Toggle(id string, persistPath string) (PluginInfo, error) {
 	if h == nil {
 		return PluginInfo{}, fmt.Errorf("plugin host is not initialized")
 	}
+	h.mu.RLock()
 	e, ok := h.byID[id]
+	var cur bool
+	if ok {
+		cur = e.enabled
+	}
+	h.mu.RUnlock()
 	if !ok {
 		return PluginInfo{}, fmt.Errorf("unknown plugin %q (registered: %s)", id, h.KnownIDs())
 	}
-	return h.SetEnabled(id, !e.enabled.Load(), persistPath)
+	return h.SetEnabled(id, !cur, persistPath)
 }
 
 // InspectInteractive dispatches t to the first enabled matching InspectorPlugin in registration order.
@@ -470,11 +601,11 @@ func (h *Host) InspectInteractive(tty *term.TTY, t Target, env InspectEnv) (Insp
 	if h == nil {
 		return InspectResult{}, nil
 	}
-	for _, e := range h.entries {
-		if !e.enabled.Load() {
+	for _, s := range h.snapshots() {
+		if !s.enabled {
 			continue
 		}
-		ip, ok := e.plugin.(InspectorPlugin)
+		ip, ok := s.plugin.(InspectorPlugin)
 		if !ok || !ip.Sniff(t) {
 			continue
 		}
@@ -489,16 +620,34 @@ func (h *Host) InspectInteractive(tty *term.TTY, t Target, env InspectEnv) (Insp
 	return InspectResult{}, nil
 }
 
-// RenderCat dispatches t to the first enabled matching InspectorPlugin for --cat / --lines mode.
+// RenderCat dispatches t to enabled CatOverridePlugins first, then to the first enabled
+// matching InspectorPlugin in registration order for --cat / --lines mode.
 func (h *Host) RenderCat(w io.Writer, t Target, env InspectEnv) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
-	for _, e := range h.entries {
-		if !e.enabled.Load() {
+	snaps := h.snapshots()
+	for _, s := range snaps {
+		if !s.enabled {
 			continue
 		}
-		ip, ok := e.plugin.(InspectorPlugin)
+		co, ok := s.plugin.(CatOverridePlugin)
+		if !ok {
+			continue
+		}
+		handled, err := co.RenderCatOverride(w, t, env)
+		if err != nil {
+			return true, err
+		}
+		if handled {
+			return true, nil
+		}
+	}
+	for _, s := range snaps {
+		if !s.enabled {
+			continue
+		}
+		ip, ok := s.plugin.(InspectorPlugin)
 		if !ok || !ip.Sniff(t) {
 			continue
 		}
@@ -519,11 +668,11 @@ func (h *Host) TransformsFor(filename string, language lang.Language, cfg config
 		return nil
 	}
 	var out []pager.TransformSpec
-	for _, e := range h.entries {
-		if !e.enabled.Load() {
+	for _, s := range h.snapshots() {
+		if !s.enabled {
 			continue
 		}
-		tp, ok := e.plugin.(TransformPlugin)
+		tp, ok := s.plugin.(TransformPlugin)
 		if !ok || !tp.MatchTransform(filename, language) {
 			continue
 		}
@@ -531,7 +680,7 @@ func (h *Host) TransformsFor(filename string, language lang.Language, cfg config
 		out = append(out, pager.TransformSpec{
 			Key:       tp.ToggleKey(),
 			Label:     tp.ToggleLabel(),
-			AutoApply: tp.AutoApply(cfg, e.cfg),
+			AutoApply: tp.AutoApply(cfg, s.cfg),
 			Transform: fn,
 		})
 	}
@@ -544,16 +693,16 @@ func (h *Host) ViewerActions(vctx ViewerContext) []ActionSpec {
 		return nil
 	}
 	var out []ActionSpec
-	for _, e := range h.entries {
-		if !e.enabled.Load() {
+	for _, s := range h.snapshots() {
+		if !s.enabled {
 			continue
 		}
-		vp, ok := e.plugin.(ViewerActionPlugin)
+		vp, ok := s.plugin.(ViewerActionPlugin)
 		if !ok {
 			continue
 		}
 		for _, act := range vp.ViewerActions(vctx) {
-			if act.Key != 0 && act.Run != nil {
+			if act.Key != 0 && (act.Run != nil || act.ToggleOverlay != nil) {
 				out = append(out, act)
 			}
 		}
@@ -566,12 +715,12 @@ func (h *Host) MetaExtractOptions() meta.ExtractOptions {
 	if h == nil {
 		return meta.ExtractOptions{}
 	}
-	var enrichers []func(path string, head []byte, info *meta.Info)
-	for _, e := range h.entries {
-		if !e.enabled.Load() {
+	var enrichers []func(t meta.EnrichTarget, info *meta.Info)
+	for _, s := range h.snapshots() {
+		if !s.enabled {
 			continue
 		}
-		if mp, ok := e.plugin.(MetaEnricherPlugin); ok {
+		if mp, ok := s.plugin.(MetaEnricherPlugin); ok {
 			enrichers = append(enrichers, mp.EnrichMeta)
 		}
 	}

@@ -66,7 +66,7 @@ jobs:
         run: |
           go mod verify
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          go install github.com/ramayac/go-wiki-engine/cmd/wiki-engine@v1.7.0
+          go install github.com/ramayac/go-wiki-engine/cmd/wiki-engine@v1.7.2
           govulncheck ./...
 
       - name: Run full test suite

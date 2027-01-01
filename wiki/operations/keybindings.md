@@ -7,8 +7,10 @@ description: "Interactive keybindings for the pager, search, directory browser, 
 sources:
   - file: internal/pager/pager.go
   - file: internal/fsnav/fsnav.go
+  - file: internal/image/image.go
   - file: internal/term/overlay.go
   - file: internal/plugin/drawer.go
+  - file: internal/plugin/builtins/ocr_plugin.go
 tags:
   - navigation
   - ui
@@ -80,5 +82,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `v` | Toggle visual view (Mermaid diagrams, PDF pages, EPUB cover art) |
 | `c` | Toggle CP437 decoding for `.nfo` files |
 | `m` | Toggle EXIF/PNG metadata in image viewer |
+| `o` | Extract & search `picgrep` OCR text on images, scanned PDFs, and visual PDF pages |
+| `b` | Toggle 2px emerald `picgrep` OCR bounding boxes in image and visual PDF viewers |
 | `z` | Cycle image and visual PDF scale mode (`fit`, `wide`, `orig`) |
 | `P` | Open Plugins & Mods drawer (`Space` toggles & saves `config.json`, `y` copies `FILELENS_PLUGINS`) |

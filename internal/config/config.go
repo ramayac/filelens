@@ -38,6 +38,8 @@ type Config struct {
 	MaskSecretsSet     bool
 	CSVTable           bool
 	CSVTableSet        bool
+	OCR                bool
+	PicgrepBin         string
 	Browse             bool
 	Upgrade            bool
 	FromSource         bool
@@ -113,6 +115,12 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if v := parseBoolEnv(getenv("FILELENS_RAW_ANSI")); v != nil {
 		cfg.RawANSI = *v
 	}
+	if v := parseBoolEnv(getenv("FILELENS_OCR")); v != nil {
+		cfg.OCR = *v
+	}
+	if v := strings.TrimSpace(getenv("FILELENS_PICGREP")); v != "" {
+		cfg.PicgrepBin = v
+	}
 	if v := strings.TrimSpace(getenv("FILELENS_PLUGINS")); v != "" {
 		toggles, err := ParsePluginToggles(v)
 		if err != nil {
@@ -145,6 +153,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.NoColor, "no-color", cfg.NoColor, "disable ANSI colors")
 	fs.BoolVar(&cfg.MaskSecrets, "mask-secrets", cfg.MaskSecrets, "mask secret values in .env/properties files")
 	fs.BoolVar(&cfg.CSVTable, "csv-table", cfg.CSVTable, "open CSV/TSV files as aligned Unicode tables (default true)")
+	fs.BoolVar(&cfg.OCR, "ocr", cfg.OCR, "run picgrep OCR on images/scanned PDFs in --cat and -m/--meta modes")
 	fs.StringVar(&pluginsSpec, "plugins", "", "comma-separated plugin overrides (e.g. epub,-csv_table)")
 	fs.BoolVar(&cfg.ListPlugins, "list-plugins", false, "list registered plugins and their status, then exit")
 	fs.BoolVar(&cfg.Browse, "b", cfg.Browse, "browse mode: Left/Right step sibling files, Home/u opens parent dir")
@@ -320,6 +329,7 @@ Modes:
 
 Flags:
   -b, --browse       Browse mode: Left/Right step sibling files, Home/u opens parent dir
+  --ocr              Extract OCR text via picgrep in --cat and -m/--meta modes
   --plugins LIST     Override enabled plugins (e.g. epub,-csv_table; press P in TUI)
   --upgrade          Self-upgrade to the latest verified GitHub release
   --from-source      With --upgrade, build from pinned release tag via go install
@@ -342,7 +352,7 @@ Environment (12-factor):
   NO_COLOR, FILELENS_THEME, FILELENS_TABSIZE, FILELENS_MOUSE,
   FILELENS_LINE_NUMBERS, FILELENS_WRAP, FILELENS_BROWSE,
   FILELENS_CSV_TABLE, FILELENS_MASK_SECRETS, FILELENS_RAW_ANSI,
-  FILELENS_ICONS, FILELENS_PLUGINS, FILELENS_CONFIG,
-  FILELENS_MEM_LIMIT (MiB, default 512)
+  FILELENS_ICONS, FILELENS_OCR, FILELENS_PICGREP, FILELENS_PLUGINS,
+  FILELENS_CONFIG, FILELENS_MEM_LIMIT (MiB, default 512)
 `, version)
 }

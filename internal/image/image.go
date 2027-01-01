@@ -126,14 +126,9 @@ func (m ScaleMode) String() string {
 const KittyClearSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
 
 // WriteFrame renders img into dst using Kitty Graphics Protocol when supported
-// (at zoom == 1.0 with color enabled) or TrueColor half-block lines otherwise.
-func WriteFrame(dst *bytes.Buffer, img image.Image, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
-	WriteFrameCached(dst, img, "", proto, w, h, bodyH, scaleMode, zoom, noColor)
-}
-
-// WriteFrameCached renders img like WriteFrame, reusing precomputed kittyB64 when non-empty
-// to avoid re-running PNG compression and Base64 encoding on terminal resize or scale toggles.
-func WriteFrameCached(dst *bytes.Buffer, img image.Image, kittyB64 string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
+// (at zoom == 1.0 with color enabled, reusing precomputed kittyB64 when non-empty)
+// or TrueColor half-block lines otherwise.
+func WriteFrame(dst *bytes.Buffer, img image.Image, kittyB64 string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode, zoom float64, noColor bool) {
 	if proto == ProtocolKitty && zoom == 1.0 && !noColor {
 		var seq string
 		if kittyB64 != "" {
@@ -240,30 +235,35 @@ func DecodeSafe(data []byte) (image.Image, string, error) {
 }
 
 // ExtraKey configures an opt-in shortcut contributed by an enabled plugin to RunViewer.
+// OnPress handles imperative actions or nested views; ToggleOverlay toggles an in-memory
+// annotated image layer (such as picgrep OCR bounding boxes) on any RunViewer surface.
 type ExtraKey struct {
-	Key      rune
-	Hint     string
-	HelpLine string
-	OnPress  func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
+	Key           rune
+	Hint          string
+	HelpLine      string
+	OnPress       func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
+	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }
 
 // ViewerSpec configures the shared Kitty/half-block visual viewer loop used by
 // standalone images, EPUB covers, and visual PDF pages.
 type ViewerSpec struct {
-	Path         string
-	HelpTitle    string
-	HelpLines    []string
-	ExtraKeys    []ExtraKey
-	UpIsParent   bool
-	MultiFile    bool
-	InitialErr   nav.BrowseAction
-	PrepareFrame func() error
-	RenderBody   func(dst *bytes.Buffer, proto Protocol, w, h, bodyH int, scale ScaleMode) string
-	OnKey        func(ev term.KeyEvent, scale *ScaleMode) (act nav.BrowseAction, exit bool)
+	Path           string
+	HelpTitle      string
+	HelpLines      []string
+	ExtraKeys      []ExtraKey
+	UpIsParent     bool
+	MultiFile      bool
+	InitialErr     nav.BrowseAction
+	PrepareFrame   func() error
+	BaseImage      func() (img image.Image, kittyB64 string)
+	OnOverlayShown func()
+	RenderBody     func(dst *bytes.Buffer, dispImg image.Image, dispKittyB64, overlayBadge, extraHints string, proto Protocol, w, h, bodyH int, scale ScaleMode) string
+	OnKey          func(ev term.KeyEvent, scale *ScaleMode) (act nav.BrowseAction, exit bool)
 }
 
 // RunViewer executes the shared Kitty/half-block TUI controller with automatic Kitty placement
-// cleanup, reused frame buffer, help modal, 'z' scale cycling, 'y' OSC 52 path copy, and browse keys.
+// cleanup, reused frame buffer, help modal, 'z' scale cycling, 'y' OSC 52 path copy, overlays, and browse keys.
 func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAction, error) {
 	theme := lang.GetTheme(cfg.Theme)
 	proto := DetectProtocol()
@@ -272,10 +272,52 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 	statusMsg := ""
 	scaleMode := ModeFit
 
+	helpLines := make([]string, 0, len(spec.HelpLines)+len(spec.ExtraKeys)+3)
+	helpLines = append(helpLines, spec.HelpLines...)
+	var extraHints string
+	for _, ek := range spec.ExtraKeys {
+		if ek.HelpLine != "" {
+			helpLines = append(helpLines, ek.HelpLine)
+		}
+		if ek.Hint != "" {
+			extraHints += "  " + ek.Hint
+		}
+	}
+	if spec.MultiFile {
+		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
+	}
+	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
+	helpLines = append(helpLines, "q / Esc          Quit")
+
+	var overlayBase image.Image
+	var overlayImg image.Image
+	var overlayKittyB64 string
+	var overlayBadge string
+	var overlayMsg string
+	var overlayKey rune
+	showOverlay := false
+
 	if proto == ProtocolKitty && !cfg.NoColor {
 		defer func() {
 			_, _ = tty.Out().Write([]byte(KittyClearSeq))
 		}()
+	}
+
+	syncBaseImage := func() (image.Image, string) {
+		if spec.BaseImage == nil {
+			return nil, ""
+		}
+		baseImg, baseB64 := spec.BaseImage()
+		if baseImg != overlayBase {
+			overlayBase = baseImg
+			overlayImg = nil
+			overlayKittyB64 = ""
+			overlayBadge = ""
+			overlayMsg = ""
+			overlayKey = 0
+			showOverlay = false
+		}
+		return baseImg, baseB64
 	}
 
 	render := func() error {
@@ -284,6 +326,18 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 				return err
 			}
 		}
+		baseImg, baseB64 := syncBaseImage()
+		dispImg := baseImg
+		dispB64 := baseB64
+		activeBadge := ""
+		if showOverlay && overlayImg != nil {
+			dispImg = overlayImg
+			dispB64 = overlayKittyB64
+			if overlayBadge != "" {
+				activeBadge = " [" + overlayBadge + "]"
+			}
+		}
+
 		w, h := tty.Size()
 		bodyH := max(h-1, 1)
 		scr.BeginFrame()
@@ -300,7 +354,7 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 			}
 			defaultStatus = " " + filepath.Base(spec.Path)
 		} else {
-			defaultStatus = spec.RenderBody(dst, proto, w, h, bodyH, scaleMode)
+			defaultStatus = spec.RenderBody(dst, dispImg, dispB64, activeBadge, extraHints, proto, w, h, bodyH, scaleMode)
 		}
 
 		status := defaultStatus
@@ -309,7 +363,7 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 		}
 		term.WriteBar(dst, status, w, theme.StatusBar, cfg.NoColor)
 		if showHelp {
-			term.RenderOverlay(dst, w, h, spec.HelpTitle, spec.HelpLines, "Press ?, Esc, or q to close", cfg.NoColor)
+			term.RenderOverlay(dst, w, h, spec.HelpTitle, helpLines, "Press ?, Esc, or q to close", cfg.NoColor)
 		}
 		return scr.EndFrame()
 	}
@@ -343,10 +397,44 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 			if act, ok := nav.MatchBrowseKey(ev, cfg.Browse, spec.MultiFile, spec.UpIsParent); ok {
 				return act, nil
 			}
+			handledExtra := false
 			if ev.Kind == term.KeyRune {
-				handledExtra := false
 				for _, ek := range spec.ExtraKeys {
-					if ek.Key == ev.Rune && ek.OnPress != nil {
+					if ek.Key != ev.Rune {
+						continue
+					}
+					if ek.ToggleOverlay != nil && spec.BaseImage != nil {
+						baseImg, _ := syncBaseImage()
+						if showOverlay && overlayKey == ek.Key {
+							showOverlay = false
+							statusMsg = "overlay hidden"
+						} else if baseImg != nil {
+							if overlayImg == nil || overlayKey != ek.Key {
+								ann, badge, msg, err := ek.ToggleOverlay(baseImg)
+								if err != nil {
+									statusMsg = "error: " + err.Error()
+									handledExtra = true
+									break
+								}
+								overlayImg = ann
+								overlayBadge = badge
+								overlayMsg = msg
+								overlayKey = ek.Key
+								overlayKittyB64 = ""
+								if proto == ProtocolKitty && !cfg.NoColor && ann != nil {
+									overlayKittyB64, _ = KittyBase64(ann, nil)
+								}
+							}
+							if spec.OnOverlayShown != nil {
+								spec.OnOverlayShown()
+							}
+							showOverlay = overlayImg != nil
+							statusMsg = overlayMsg
+						}
+						handledExtra = true
+						break
+					}
+					if ek.OnPress != nil {
 						act, exit, msg, err := ek.OnPress(tty)
 						if err != nil {
 							statusMsg = "error: " + err.Error()
@@ -372,7 +460,7 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 					}
 				}
 			}
-			if spec.OnKey != nil {
+			if !handledExtra && spec.OnKey != nil {
 				if act, exit := spec.OnKey(ev, &scaleMode); exit {
 					return act, nil
 				}
@@ -384,13 +472,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 	}
 }
 
-// Run displays an image interactively with fit-to-window, zoom (+/-), and metadata toggle (m/i).
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool) (nav.BrowseAction, error) {
-	return RunWithExtras(tty, name, data, metaLines, cfg, multiFile, nil)
-}
-
-// RunWithExtras displays an image interactively with optional plugin-contributed ExtraKeys.
-func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
+// Run displays an image interactively with fit-to-window, zoom (+/-), metadata toggle (m/i),
+// and optional plugin-contributed ExtraKeys.
+func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
 	img, format, err := DecodeSafe(data)
 	if err != nil {
 		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
@@ -403,41 +487,28 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 	zoom := 1.0
 	b := img.Bounds()
 
-	helpLines := []string{
-		"z                Cycle scale mode (fit, wide, orig)",
-		"+ / -            Zoom in / out (half-block mode)",
-		"m / i            Toggle EXIF and image metadata",
-		"y                Copy file path (OSC 52)",
-		"← / →            Prev / next sibling (Browse Mode)",
-		"Home / u         Parent folder (Browse Mode)",
-	}
-	for _, ek := range extraKeys {
-		if ek.HelpLine != "" {
-			helpLines = append(helpLines, ek.HelpLine)
-		}
-	}
-	if multiFile {
-		helpLines = append(helpLines, "{ / }            Prev / next CLI file")
-	}
-	helpLines = append(helpLines, "P                Open Plugins & Mods drawer")
-	helpLines = append(helpLines, "q / Esc          Quit")
-
-	var extraHints string
-	for _, ek := range extraKeys {
-		if ek.Hint != "" {
-			extraHints += "  " + ek.Hint
-		}
-	}
-
 	return RunViewer(tty, cfg, ViewerSpec{
-		Path:       name,
-		HelpTitle:  "Image Viewer Help",
-		HelpLines:  helpLines,
+		Path:      name,
+		HelpTitle: "Image Viewer Help",
+		HelpLines: []string{
+			"z                Cycle scale mode (fit, wide, orig)",
+			"+ / -            Zoom in / out (half-block mode)",
+			"m / i            Toggle EXIF and image metadata",
+			"y                Copy file path (OSC 52)",
+			"← / →            Prev / next sibling (Browse Mode)",
+			"Home / u         Parent folder (Browse Mode)",
+		},
 		ExtraKeys:  extraKeys,
 		UpIsParent: true,
 		MultiFile:  multiFile,
 		InitialErr: nav.BrowseQuit,
-		RenderBody: func(dst *bytes.Buffer, proto Protocol, w, h, bodyH int, scaleMode ScaleMode) string {
+		BaseImage: func() (image.Image, string) {
+			return img, kittyB64
+		},
+		OnOverlayShown: func() {
+			showMeta = false
+		},
+		RenderBody: func(dst *bytes.Buffer, dispImg image.Image, dispB64, overlayBadge, extraHints string, proto Protocol, w, h, bodyH int, scaleMode ScaleMode) string {
 			if showMeta {
 				for i := 0; i < bodyH && i < len(metaLines); i++ {
 					cut, _ := term.SliceCols(metaLines[i], 0, w)
@@ -448,7 +519,7 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 					dst.WriteString(term.ClearEOL + "\r\n")
 				}
 			} else {
-				WriteFrameCached(dst, img, kittyB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
+				WriteFrame(dst, dispImg, dispB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
 			}
 			hints := "?:help  z:size  m:meta  y:copy" + extraHints + "  +/-:zoom  q:quit"
 			if cfg.Browse {
@@ -457,8 +528,8 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			return fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
-				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
+			return fmt.Sprintf(" %s (%s %dx%d) [%s]%s │ %s",
+				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, overlayBadge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *ScaleMode) (nav.BrowseAction, bool) {
 			if ev.Kind == term.KeyRune {

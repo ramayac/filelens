@@ -33,7 +33,8 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `internal/nav/` — Back and forward history stack and Markdown, HTML, M3U, and Go import link resolver.
 - `internal/fsnav/` — Read-only Browse Mode (`-b` / `--browse`) for sibling stepping and directory browsing.
 - `internal/archive/` — Read-only `.zip` and ISO 9660 (`.iso`) browsers with in-memory preview.
-- `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer.
+- `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer with in-memory overlay toggle hooks.
+- `internal/ocr/` — Optional `picgrep`-backed local ONNX OCR runner, reading-order line grouping, `@region` anchors, and emerald bounding-box renderer.
 - `internal/audio/` — Pure-Go MP3 and FLAC tag, stream info, and embedded cover-art viewer.
 - `internal/pdf/` — Pure-Go PDF text and metadata extractor (`internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual page mode.
 - `internal/torrent/` — Pure-Go BitTorrent Bencode parser and SHA-1 InfoHash calculator.

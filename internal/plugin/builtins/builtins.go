@@ -34,7 +34,8 @@ import (
 // NewDefaultHost returns a plugin.Host populated with all built-in FileLens plugins
 // in deterministic priority order (EPUB before generic ZIP archive).
 func NewDefaultHost() *plugin.Host {
-	return plugin.NewHost(
+	ocrMod := newOCRPlugin()
+	h := plugin.NewHost(
 		// Format Inspectors
 		&epubInspector{},
 		&archiveInspector{},
@@ -70,7 +71,10 @@ func NewDefaultHost() *plugin.Host {
 		&epubCoverPlugin{},
 		&pdfVisualPlugin{},
 		&exifMetaPlugin{},
+		ocrMod,
 	)
+	ocrMod.host = h
+	return h
 }
 
 type basePlugin struct {
@@ -156,25 +160,42 @@ func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 	out := make([]imageview.ExtraKey, 0, len(specs))
 	for _, sp := range specs {
 		runFn := sp.Run
-		out = append(out, imageview.ExtraKey{
-			Key:      sp.Key,
-			Hint:     sp.Hint,
-			HelpLine: sp.HelpLine,
-			OnPress: func(tty *term.TTY) (nav.BrowseAction, bool, string, error) {
+		ek := imageview.ExtraKey{
+			Key:           sp.Key,
+			Hint:          sp.Hint,
+			HelpLine:      sp.HelpLine,
+			ToggleOverlay: sp.ToggleOverlay,
+		}
+		if runFn != nil {
+			ek.OnPress = func(tty *term.TTY) (nav.BrowseAction, bool, string, error) {
 				oc, err := runFn(tty, cfg, multiFile)
 				return oc.BrowseAct, oc.ExitViewer, oc.StatusMsg, err
-			},
-		})
+			}
+		}
+		out = append(out, ek)
 	}
 	return out
 }
 
-func extractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
+func extractMeta(path string, raw []byte, reg *lang.Registry, host *plugin.Host) (*meta.Info, error) {
 	var opts meta.ExtractOptions
 	if host != nil {
 		opts = host.MetaExtractOptions()
 	}
-	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
+	return meta.ExtractWithOptions(path, raw, reg, opts)
+}
+
+func renderMetaCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
+	info, err := extractMeta(t.Name, t.Data, env.Reg, env.Host)
+	if err != nil {
+		return false, nil
+	}
+	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+}
+
+// ExtractMetaLines formats unified metadata summary lines honoring enabled plugins and enrichers.
+func ExtractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
+	if mi, err := extractMeta(path, raw, reg, host); err == nil {
 		return meta.FormatLines(mi)
 	}
 	return nil
@@ -192,7 +213,13 @@ func openTargetReaderAt(t plugin.Target) (io.ReaderAt, int64, func(), error) {
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		return f, t.Size, func() { _ = f.Close() }, nil
+		sz := t.Size
+		if sz <= 0 {
+			if fi, serr := f.Stat(); serr == nil {
+				sz = fi.Size()
+			}
+		}
+		return f, sz, func() { _ = f.Close() }, nil
 	}
 	raw, _, _, err := buffer.ReadFileBounded(t.DiskPath, buffer.MaxNonRegularBytes)
 	if err != nil {
@@ -374,15 +401,7 @@ func (*audioInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*audioInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	var opts meta.ExtractOptions
-	if env.Host != nil {
-		opts = env.Host.MetaExtractOptions()
-	}
-	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
-	if err != nil {
-		return false, nil
-	}
-	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+	return renderMetaCat(w, t, env)
 }
 
 type imageInspector struct{}
@@ -420,7 +439,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 		Host:     env.Host,
 		Reg:      env.Reg,
 	}, env.Cfg, env.MultiFile)
-	act, err := imageview.RunWithExtras(tty, t.Name, raw, extractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
+	act, err := imageview.Run(tty, t.Name, raw, ExtractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
@@ -428,15 +447,7 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	var opts meta.ExtractOptions
-	if env.Host != nil {
-		opts = env.Host.MetaExtractOptions()
-	}
-	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
-	if err != nil {
-		return false, nil
-	}
-	return true, meta.FormatTable(w, info, env.Cfg.NoColor)
+	return renderMetaCat(w, t, env)
 }
 
 type pdfInspector struct{}
@@ -452,7 +463,7 @@ func (*pdfInspector) Sniff(t plugin.Target) bool {
 	return pdfview.Sniff(t.Head)
 }
 
-func (*pdfInspector) parse(t plugin.Target, env plugin.InspectEnv) (*pdfview.Document, bool, error) {
+func parsePDFTarget(t plugin.Target, env plugin.InspectEnv) (*pdfview.Document, bool, error) {
 	r, sz, closeFn, err := openTargetReaderAt(t)
 	if err != nil {
 		return nil, false, err
@@ -471,8 +482,8 @@ func (*pdfInspector) parse(t plugin.Target, env plugin.InspectEnv) (*pdfview.Doc
 	return doc, allowVisual, nil
 }
 
-func (p *pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
-	doc, allowVisual, err := p.parse(t, env)
+func (*pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env plugin.InspectEnv) (plugin.InspectResult, error) {
+	doc, allowVisual, err := parsePDFTarget(t, env)
 	if err != nil {
 		return plugin.InspectResult{Handled: false}, nil
 	}
@@ -485,14 +496,18 @@ func (p *pdfInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 	return plugin.InspectResult{Handled: true, UsedPager: true, PagerRes: res, DocMeta: doc}, nil
 }
 
-func (p *pdfInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	doc, allowVisual, err := p.parse(t, env)
+func emitPDFCat(w io.Writer, name string, doc *pdfview.Document, allowVisual bool, env plugin.InspectEnv) error {
+	buf := buffer.FromBytes(name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
+	defer buf.Close()
+	return EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
+}
+
+func (*pdfInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
+	doc, allowVisual, err := parsePDFTarget(t, env)
 	if err != nil {
 		return false, nil
 	}
-	buf := buffer.FromBytes(t.Name+" [pdf]", pdfview.RenderTextWithOptions(doc, allowVisual))
-	defer buf.Close()
-	return true, EmitBuffer(w, buf, lang.Plain{}, env.Cfg, env.Host)
+	return true, emitPDFCat(w, t.Name, doc, allowVisual, env)
 }
 
 type torrentInspector struct{}
@@ -633,19 +648,25 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 		Run: func(tty *term.TTY, cfg config.Config, _ bool) (plugin.ActionOutcome, error) {
 			covCfg := cfg
 			covCfg.Browse = false
-			metaLines := extractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
-			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
-				Kind: plugin.ViewerImage,
-				Name: filepath.Base(targetPath) + " [cover]",
-				Data: book.CoverData,
-				Host: vctx.Host,
-				Reg:  vctx.Reg,
-			}, covCfg, false)
-			act, _ := imageview.RunWithExtras(tty, filepath.Base(targetPath)+" [cover]", book.CoverData, metaLines, covCfg, false, extras)
-			if act == nav.BrowseOpenPlugins {
-				return plugin.ActionOutcome{BrowseAct: nav.BrowseOpenPlugins, ExitViewer: true}, nil
+			coverTitle := filepath.Base(targetPath) + " [cover]"
+			for {
+				metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
+				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+					Kind: plugin.ViewerImage,
+					Name: coverTitle,
+					Data: book.CoverData,
+					Host: vctx.Host,
+					Reg:  vctx.Reg,
+				}, covCfg, false)
+				act, _ := imageview.Run(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
+				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
+					_, _ = plugin.RunDrawer(tty, vctx.Host, covCfg)
+					if vctx.Host.IsEnabled("epub_cover") {
+						continue
+					}
+				}
+				return plugin.ActionOutcome{}, nil
 			}
-			return plugin.ActionOutcome{}, nil
 		},
 	}}
 }
@@ -685,27 +706,38 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					StatusMsg: "visual PDF requires pdftoppm (brew install poppler) or mutool",
 				}, nil
 			}
-			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
-				Kind:     plugin.ViewerPDFVisual,
-				Name:     pdfPath,
-				DiskPath: pdfPath,
-				Meta:     doc,
-				Host:     vctx.Host,
-				Reg:      vctx.Reg,
-			}, cfg, multiFile)
-			vAct, err := pdfview.RunVisualWithExtras(tty, pdfPath, doc, cfg, multiFile, extras)
-			if err != nil {
+			curPage := 1
+			for {
+				extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
+					Kind:       plugin.ViewerPDFVisual,
+					Name:       pdfPath,
+					DiskPath:   pdfPath,
+					Meta:       doc,
+					PageGetter: func() int { return curPage },
+					Host:       vctx.Host,
+					Reg:        vctx.Reg,
+				}, cfg, multiFile)
+				vAct, err := pdfview.RunVisualAtPage(tty, pdfPath, doc, &curPage, cfg, multiFile, extras)
+				if err != nil {
+					return plugin.ActionOutcome{
+						StatusMsg: "visual PDF error: " + err.Error(),
+					}, nil
+				}
+				if vAct == nav.BrowseOpenPlugins && vctx.Host != nil {
+					_, _ = plugin.RunDrawer(tty, vctx.Host, cfg)
+					if vctx.Host.IsEnabled("pdf_visual") {
+						continue
+					}
+					return plugin.ActionOutcome{}, nil
+				}
+				if vAct == nav.BrowseSwitchToText {
+					return plugin.ActionOutcome{}, nil
+				}
 				return plugin.ActionOutcome{
-					StatusMsg: "visual PDF error: " + err.Error(),
+					BrowseAct:  vAct,
+					ExitViewer: true,
 				}, nil
 			}
-			if vAct == nav.BrowseSwitchToText {
-				return plugin.ActionOutcome{}, nil
-			}
-			return plugin.ActionOutcome{
-				BrowseAct:  vAct,
-				ExitViewer: true,
-			}, nil
 		},
 	}}
 }
