@@ -8,6 +8,11 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2027-01-01] ingest | Document v0.9.1 gosec G115 fix and PR #15 / v0.9.2 insights
+
+- Added Lesson 12 (`gosec` `G115` integer overflow guards in `internal/heic/heic.go` commit `39f5848` and `CI` vs. `Release` divergence after `v0.9.1`) and Lesson 13 (PR `#15` `feat/ocr-plugin` insights: `CatOverridePlugin` decoupling, concurrent subprocess pipe draining, poppler-free CI runner behavior, and `linux/amd64`-only releases) to `wiki/incidents/lessons-learned.md`.
+- Updated `wiki/operations/release-and-testing.md` to match `.goreleaser.yaml` (`linux/amd64` only after PR `#15`).
+
 ## [2027-01-01] ingest | v0.9.1 polish: HEIC metadata/preview, --graph JSON, nested q back, parser fuzzing, and UX cleanup
 
 - Trimmed dead exports (`plugin.GroupMetadata`, `RunDrawer` `changed bool`, `pdfview.RenderText`, unexported `builtins.buildViewerExtraKeys`) and reused `RunPager`'s resolved `ActionSpecs` in `cmd/filelens/interactive.go`.

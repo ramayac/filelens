@@ -18,6 +18,9 @@ sources:
   - file: internal/lang/golang/golang.go
   - file: internal/buffer/buffer.go
   - file: internal/upgrade/upgrade.go
+  - file: internal/heic/heic.go
+  - file: internal/ocr/ocr.go
+  - file: internal/plugin/builtins/ocr_plugin.go
   - file: .github/workflows/release.yml
   - file: .github/workflows/ci.yml
 tags:
@@ -105,3 +108,20 @@ related:
   3. **Centralize repeated TUI primitives**: Full-width status/header bars (`term.WriteBar`), empty-list messages (`term.WriteEmptyBody`), and quit/sibling/parent key dispatch (`nav.MatchBrowseKey`) were duplicated across `fsnav`, `archive`, `audio`, `image`, `pdf`, and `pager`. Extracting them removed `139` net lines and prevents keybinding drift.
   4. **Source reduction vs. binary size**: Go's linker already strips unreachable functions, so removing dead vendored code mainly reduces audit and maintenance cost, while deduplicating reachable TUI and lexer code directly shrinks the compiled binary (`−16,384` bytes).
 - **Rule**: When vendoring a parser, trim unused exported APIs immediately; when adding a language or interactive view, reuse `internal/lang/code`, `term.WriteBar`, `term.WriteEmptyBody`, and `nav.MatchBrowseKey` instead of duplicating boilerplate.
+
+## 12. `gosec` G115 in Binary Parsers and CI vs. Release Divergence
+
+- **Symptom**: After tagging `v0.9.1` (`e4a736e`), the `Release` workflow passed while `CI` (`53167875685`) failed in `ci / security` with 7 `gosec` `G115` (CWE-190) findings in `internal/heic/heic.go` (`uint64 -> int64`, `int64 -> uint64`, `uint64 -> int`, `uint64 -> uint32`).
+- **Root Cause**: `release.yml` runs `govulncheck`, race tests, fuzz gates, and GoReleaser, while `ci.yml` (via `ramayac/go-ci`) also runs `gosec`. Cutting a tag before `CI` completes on `main` can publish a release while static security checks are red.
+- **Fix**: Replaced unguarded conversions in `internal/heic/heic.go` (`39f5848`) with explicit `math.MaxInt64` / `math.MaxInt` checks, kept EXIF offset/length math in `int64` bounded by `fileSize` and `maxExifBytes`, and widened `targetID` (`uint64(targetID)`) instead of truncating `itemID` to `uint32` — zero `#nosec` suppressions needed.
+- **Rule**: In binary container parsers, guard narrowing conversions with `math.MaxInt*` and widen comparison operands instead of truncating. Wait for `CI` (`ci / security`) on `main` to turn green before tagging a release.
+
+## 13. PR `#15` (`feat/ocr-plugin`) Engineering Insights
+
+- **Context**: PR `#15` (`2ad0e7e`, `v0.9.0`, 29 files, `+2,333 / -427`) shipped the `picgrep`-backed OCR plugin for images and scanned PDFs, plus 14 review/hardening commits.
+- **Insights**:
+  1. **Decouple optional capabilities with narrow interfaces**: Adding `CatOverridePlugin` and `meta.EnrichTarget` let `ocrPlugin` stay independent of `imageInspector` and `pdfInspector` while enriching both disk and in-memory/archive entries under `-m --ocr`.
+  2. **Drain subprocess pipes concurrently**: Sequential stdout/stderr reads on external tools (`picgrep`) can deadlock when a pipe buffer fills; concurrent bounded writers avoid hangs without dropping diagnostics.
+  3. **Test against poppler-free runners**: CI runners lack `pdftoppm`/`pdftotext`/`picgrep`. Keeping the PDF `o` action registered (and surfacing a clear hint when tools are absent) prevents conditional test failures and broken help overlays.
+  4. **Target `linux/amd64` only for personal releases**: Dropped `darwin` from `.goreleaser.yaml` and `release.yml` to conserve free-tier GitHub Actions minutes and match the active runner environment.
+- **Rule**: Route optional external-tool env vars through `config.Parse`, drain subprocess stdout/stderr concurrently with bounded buffers, and keep viewer keybindings registered regardless of optional binary availability.
