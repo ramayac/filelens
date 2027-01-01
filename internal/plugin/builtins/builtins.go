@@ -164,6 +164,7 @@ func buildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 			Key:           sp.Key,
 			Hint:          sp.Hint,
 			HelpLine:      sp.HelpLine,
+			BusyMsg:       sp.BusyMsg,
 			ToggleOverlay: sp.ToggleOverlay,
 		}
 		if runFn != nil {
@@ -439,7 +440,9 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 		Host:     env.Host,
 		Reg:      env.Reg,
 	}, env.Cfg, env.MultiFile)
-	act, err := imageview.Run(tty, t.Name, raw, ExtractMetaLines(t.Name, raw, env.Reg, env.Host), env.Cfg, env.MultiFile, extras)
+	act, err := imageview.Run(tty, t.Name, raw, func() []string {
+		return ExtractMetaLines(t.Name, raw, env.Reg, env.Host)
+	}, env.Cfg, env.MultiFile, extras)
 	if err != nil {
 		return plugin.InspectResult{}, err
 	}
@@ -650,7 +653,6 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 			covCfg.Browse = false
 			coverTitle := filepath.Base(targetPath) + " [cover]"
 			for {
-				metaLines := ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
 				extras := buildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
 					Kind: plugin.ViewerImage,
 					Name: coverTitle,
@@ -658,7 +660,9 @@ func (*epubCoverPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					Host: vctx.Host,
 					Reg:  vctx.Reg,
 				}, covCfg, false)
-				act, _ := imageview.Run(tty, coverTitle, book.CoverData, metaLines, covCfg, false, extras)
+				act, _ := imageview.Run(tty, coverTitle, book.CoverData, func() []string {
+					return ExtractMetaLines(targetPath, nil, vctx.Reg, vctx.Host)
+				}, covCfg, false, extras)
 				if act == nav.BrowseOpenPlugins && vctx.Host != nil {
 					_ = plugin.RunDrawer(tty, vctx.Host, covCfg)
 					if vctx.Host.IsEnabled("epub_cover") {

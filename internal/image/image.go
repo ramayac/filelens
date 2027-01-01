@@ -241,6 +241,7 @@ type ExtraKey struct {
 	Key           rune
 	Hint          string
 	HelpLine      string
+	BusyMsg       string
 	OnPress       func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
 	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }
@@ -410,6 +411,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 							statusMsg = "overlay hidden"
 						} else if baseImg != nil {
 							if overlayImg == nil || overlayKey != ek.Key {
+								if ek.BusyMsg != "" {
+									term.FlashStatus(tty, ek.BusyMsg, theme.StatusBar, cfg.NoColor)
+								}
 								ann, badge, msg, err := ek.ToggleOverlay(baseImg)
 								if err != nil {
 									statusMsg = "error: " + err.Error()
@@ -435,6 +439,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 						break
 					}
 					if ek.OnPress != nil {
+						if ek.BusyMsg != "" {
+							term.FlashStatus(tty, ek.BusyMsg, theme.StatusBar, cfg.NoColor)
+						}
 						act, exit, msg, err := ek.OnPress(tty)
 						if err != nil {
 							statusMsg = "error: " + err.Error()
@@ -472,9 +479,9 @@ func RunViewer(tty *term.TTY, cfg config.Config, spec ViewerSpec) (nav.BrowseAct
 	}
 }
 
-// Run displays an image interactively with fit-to-window, zoom (+/-), metadata toggle (m/i),
-// and optional plugin-contributed ExtraKeys.
-func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
+// Run displays an image interactively with fit-to-window, zoom (+/-), lazy metadata toggle (m/i),
+// and optional plugin-contributed ExtraKeys. loadMeta is called at most once on first 'm'/'i' toggle.
+func Run(tty *term.TTY, name string, data []byte, loadMeta func() []string, cfg config.Config, multiFile bool, extraKeys []ExtraKey) (nav.BrowseAction, error) {
 	img, format, err := DecodeSafe(data)
 	if err != nil {
 		return nav.BrowseQuit, fmt.Errorf("decode image: %w", err)
@@ -484,6 +491,8 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 		kittyB64, _ = KittyBase64(img, data)
 	}
 	showMeta := false
+	metaLoaded := false
+	var metaLines []string
 	zoom := 1.0
 	b := img.Bounds()
 
@@ -536,6 +545,12 @@ func Run(tty *term.TTY, name string, data []byte, metaLines []string, cfg config
 				switch ev.Rune {
 				case 'm', 'i':
 					showMeta = !showMeta
+					if showMeta && !metaLoaded {
+						metaLoaded = true
+						if loadMeta != nil {
+							metaLines = loadMeta()
+						}
+					}
 				case 'z':
 					zoom = 1.0
 				case '+', '=':

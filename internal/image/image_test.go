@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,5 +186,55 @@ func TestRunViewerToggleOverlayAndExtraKeyPrecedence(t *testing.T) {
 	// Frames: initial ("") -> b ON (" [ocr:1]") -> b OFF ("") -> b ON (" [ocr:1]")
 	if len(seenBadges) < 4 || seenBadges[0] != "" || seenBadges[1] != " [ocr:1]" || seenBadges[2] != "" || seenBadges[3] != " [ocr:1]" {
 		t.Fatalf("unexpected overlay badge sequence: %#v", seenBadges)
+	}
+}
+
+func TestRunLazyMetaLoading(t *testing.T) {
+	var pb bytes.Buffer
+	if err := png.Encode(&pb, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.NoColor = true
+
+	// 1. Opening and quitting without 'm'/'i' must never invoke loadMeta.
+	calls := 0
+	f1, err := os.Create(filepath.Join(dir, "tty1.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f1.Close()
+	tty1 := term.NewTestTTY(f1, term.KeyEvent{Kind: term.KeyRune, Rune: 'q'})
+	if _, err := Run(tty1, "photo.png", pb.Bytes(), func() []string {
+		calls++
+		return []string{"Format: PNG"}
+	}, cfg, false, nil); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 loadMeta calls on image open without 'm', got %d", calls)
+	}
+
+	// 2. Pressing 'm' twice loads metadata once and caches it.
+	f2, err := os.Create(filepath.Join(dir, "tty2.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	tty2 := term.NewTestTTY(f2,
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'm'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'm'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'i'},
+		term.KeyEvent{Kind: term.KeyRune, Rune: 'q'},
+	)
+	if _, err := Run(tty2, "photo.png", pb.Bytes(), func() []string {
+		calls++
+		return []string{"Format: PNG"}
+	}, cfg, false, nil); err != nil {
+		t.Fatalf("Run with 'm' failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected loadMeta cached at 1 call across m/i toggles, got %d", calls)
 	}
 }

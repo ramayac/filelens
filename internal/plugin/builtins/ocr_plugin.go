@@ -148,6 +148,7 @@ func buildVisualOCRActions(
 			Key:      'o',
 			Hint:     "o:ocr",
 			HelpLine: oHelp,
+			BusyMsg:  "Running OCR…",
 			Run: func(tty *term.TTY, cfg config.Config, _ bool) (plugin.ActionOutcome, error) {
 				label, res, err := extract(picgrepBinFor(host, cfg), cfg.Debug)
 				if err != nil {
@@ -160,6 +161,7 @@ func buildVisualOCRActions(
 			Key:      'b',
 			Hint:     "b:box",
 			HelpLine: bHelp,
+			BusyMsg:  "Running OCR…",
 			ToggleOverlay: func(img image.Image) (image.Image, string, string, error) {
 				if img == nil {
 					return nil, "", "", nil
@@ -246,6 +248,7 @@ func (*ocrPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.ActionSpec {
 				if err := checkPDFOCRTools(bin); err != nil {
 					return plugin.ActionOutcome{StatusMsg: err.Error()}, nil
 				}
+				term.FlashStatus(tty, "Running PDF OCR…", lang.GetTheme(cfg.Theme).StatusBar, cfg.NoColor)
 				report, err := renderScannedPDFOCRReport(vctx.DiskPath, max(doc.NumPages, 1), bin, minConf, cfg.Debug)
 				if err != nil {
 					return plugin.ActionOutcome{StatusMsg: err.Error()}, nil

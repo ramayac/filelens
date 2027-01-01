@@ -164,6 +164,7 @@ type ActionSpec struct {
 	Key           rune
 	Hint          string
 	HelpLine      string
+	BusyMsg       string
 	Run           func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
 	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }

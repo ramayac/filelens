@@ -27,6 +27,22 @@ func CopyOSC52(w io.Writer, text string) error {
 	return err
 }
 
+// FlashStatus paints an immediate transient message on the bottom status row
+// before a potentially slow external command (such as picgrep or pdftoppm) runs.
+func FlashStatus(tty *TTY, msg, style string, noColor bool) {
+	if tty == nil || tty.Out() == nil || msg == "" {
+		return
+	}
+	w, h := tty.Size()
+	if h < 1 {
+		h = 24
+	}
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "\x1b[%d;1H", h)
+	WriteBar(&buf, " "+msg, w, style, noColor)
+	_, _ = tty.Out().Write(buf.Bytes())
+}
+
 // ShortPath replaces the user's home directory prefix with "~" and left-truncates
 // with "…" when wider than maxCols so the trailing path segment stays visible.
 func ShortPath(p string, maxCols int) string {
