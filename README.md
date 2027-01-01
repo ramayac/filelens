@@ -16,7 +16,7 @@ Open source code, logs, archives, images, audio tags, PDFs, EPUBs, or directorie
   - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), EXIF/PNG metadata (`m`), and optional `picgrep` OCR (`o` searchable text, `b` bounding boxes, `--ocr`).
   - **Audio**: MP3 (ID3v1/v2) and FLAC tags, stream properties, and embedded cover art (metadata only, no playback).
   - **EPUB**: Built-in reader with Table of Contents, word wrap, and cover art (`v`).
-  - **PDF**: Built-in text and metadata extraction, optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`), and scanned PDF OCR (`o` / `--ocr`).
+  - **PDF**: Built-in text and metadata extraction, optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`), and scanned PDF OCR (`o` searchable text, `b` bounding boxes in visual view, `--ocr`).
   - **BitTorrent & binary**: `.torrent` InfoHash, trackers, and file list; automatic hex + ASCII dump for binary files.
 - **Metadata output (`-m` / `--json`)**: Quick summary for any file type, with JSON output for scripting or `jq`.
 - **Self-upgrade (`--upgrade`)**: Downloads the latest release, verifies SHA-256 `checksums.txt`, prevents downgrades, and replaces the binary atomically.
@@ -51,7 +51,7 @@ sudo apt-get install -y --no-install-recommends poppler-utils
 
 ### Optional: Local Image & Scanned PDF OCR (`picgrep`)
 
-When [`picgrep`](https://github.com/sunmodza/picgrep) is on `$PATH` (or set via `FILELENS_PICGREP`), the built-in `ocr` plugin unlocks `o` (searchable OCR text + `@region` span table), `b` (2px emerald bounding-box overlay on images), `fl --ocr --cat image.png` (plain text for pipes), and `fl -m --ocr --json image.png`.
+When [`picgrep`](https://github.com/sunmodza/picgrep) is on `$PATH` (or set via `FILELENS_PICGREP`), the built-in `ocr` plugin unlocks `o` (searchable OCR text + `@region` span table), `b` (2px emerald bounding-box overlay on images and visual PDF pages), `fl --ocr --cat` (plain OCR text on images and scanned PDFs), and `fl -m --ocr --json` (OCR metadata properties on images and scanned PDFs).
 
 ### Copying Text
 

@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2027-01-01] ingest | Harden OCR plugin boundaries, viewer overlays, and metadata contract
+
+- Added `CatOverridePlugin`, `meta.EnrichTarget`, and `sync.RWMutex` state guards so `ocrPlugin` decouples completely from `imageInspector` and `pdfInspector` while enriching both images (disk and in-memory/archive entries) and scanned PDFs under `-m --ocr`.
+- Unified typed `image.Image` `ToggleOverlay` handling in `imageview.RunViewer` (enabling `b` OCR bounding boxes on visual PDF pages as well as images), preserved active visual PDF pages across `P` Plugins drawer toggles, routed `FILELENS_PICGREP` through pure `config.Parse`, and replaced sequential subprocess pipe reads in `internal/ocr` with concurrent bounded writers.
+- Updated `AGENTS.md`, `README.md`, `man/filelens.1`, `wiki/architectures/inspectors-and-navigation.md`, `wiki/architectures/supported-files.md`, `wiki/operations/keybindings.md`, and `wiki/prologue/plans-and-safeguards.md`.
+
 ## [2027-01-01] ingest | Add picgrep-backed OCR plugin for images and scanned PDFs
 
 - Added `internal/ocr` (`picgrep --json --no-auto-install` runner, reading-order line reconstruction, 9 `@region` frame anchors, and 2px emerald bounding-box drawing) and `internal/plugin/builtins/ocr_plugin.go`.

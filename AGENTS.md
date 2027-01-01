@@ -41,7 +41,7 @@ internal/
   pager/                   # Viewport, scrolling, word wrap, smartcase search, filter, live reload
   guard/                   # Soft heap cap (FILELENS_MEM_LIMIT), transform cap, --debug stall watchdog
   plugin/                  # In-process PluginHost, XDG config.json (0600), and 'P' Plugins drawer
-    builtins/              # Built-in Inspector, Transform, ViewerAction, and MetaEnricher plugins
+    builtins/              # Built-in Inspector, CatOverride, Transform, ViewerAction, and MetaEnricher plugins
   epub/                    # Zero-dep pure-Go EPUB reader (OPF, XHTML-to-Markdown, cover art)
   pdf/                     # Pure-Go PDF parser (internal/pdf/gopdf) + poppler/mupdf visual pages
   lang/                    # Language / LinkFinder / Transformer interfaces, Theme, Cache, Registry
