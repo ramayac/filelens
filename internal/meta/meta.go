@@ -267,11 +267,7 @@ func extractFromDisk(path string, reg *lang.Registry, opts ExtractOptions) (*Inf
 		info.FileSize = buf.Size()
 	}
 	fillBufferMeta(path, buf, reg, info)
-	var firstHead []byte
-	if buf.LineCount() > 0 {
-		firstHead = buf.Line(0)
-	}
-	et := EnrichTarget{Name: path, Head: firstHead}
+	et := EnrichTarget{Name: path, Head: buf.Head(8192)}
 	if fi.Mode().IsRegular() {
 		et.DiskPath = path
 	} else {

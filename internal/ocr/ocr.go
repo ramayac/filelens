@@ -26,8 +26,8 @@ const (
 	maxStderrBytes  = 64 * 1024       // 64 KiB cap on diagnostic stderr
 )
 
-// EmeraldBoxColor matches picgrep's OCR bounding-box highlight RGB(52, 211, 153).
-var EmeraldBoxColor = color.RGBA{R: 52, G: 211, B: 153, A: 255}
+// emeraldBoxColor matches picgrep's OCR bounding-box highlight RGB(52, 211, 153).
+var emeraldBoxColor = color.RGBA{R: 52, G: 211, B: 153, A: 255}
 
 // ErrUnavailable is returned when picgrep is not installed or configured.
 var ErrUnavailable = errors.New("OCR requires picgrep on $PATH (https://github.com/sunmodza/picgrep)")
@@ -52,8 +52,8 @@ type Result struct {
 	Text    string   `json:"text"`
 }
 
-// ToolPath resolves the picgrep executable from customBin (when non-empty) or $PATH.
-func ToolPath(customBin string) string {
+// toolPath resolves the picgrep executable from customBin (when non-empty) or $PATH.
+func toolPath(customBin string) string {
 	if custom := strings.TrimSpace(customBin); custom != "" {
 		if p, err := exec.LookPath(custom); err == nil {
 			return p
@@ -69,7 +69,7 @@ func ToolPath(customBin string) string {
 
 // Available reports whether picgrep is installed and executable.
 func Available(customBin string) bool {
-	return ToolPath(customBin) != ""
+	return toolPath(customBin) != ""
 }
 
 // limitedBuffer caps captured subprocess output while discarding excess bytes so a noisy
@@ -98,7 +98,7 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // Extract runs picgrep's local ONNX OCR pipeline read-only against imagePath on disk,
 // leveraging picgrep's file-stamp SQLite cache on repeat queries.
 func Extract(imagePath, customBin string, minConf float64) (*Result, error) {
-	bin := ToolPath(customBin)
+	bin := toolPath(customBin)
 	if bin == "" {
 		return nil, ErrUnavailable
 	}
@@ -140,7 +140,7 @@ func Extract(imagePath, customBin string, minConf float64) (*Result, error) {
 		return nil, fmt.Errorf("picgrep OCR failed: %s", firstLine(errMsg))
 	}
 
-	return ParsePicgrepJSON(stdoutBuf.buf.Bytes(), minConf)
+	return parsePicgrepJSON(stdoutBuf.buf.Bytes(), minConf)
 }
 
 // ExtractBytes runs picgrep OCR on in-memory image bytes (such as ZIP/ISO archive entries,
@@ -204,9 +204,9 @@ type picgrepOCRSpan struct {
 	Conf float64 `json:"conf"`
 }
 
-// ParsePicgrepJSON decodes `picgrep --json` MatchRecord arrays into structured OCR spans
+// parsePicgrepJSON decodes `picgrep --json` MatchRecord arrays into structured OCR spans
 // and reading-order text lines, filtering spans below minConf.
-func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
+func parsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 	trimmed := bytes.TrimSpace(raw)
 	res := &Result{Backend: "picgrep"}
 	if len(trimmed) == 0 || string(trimmed) == "[]" {
@@ -228,7 +228,7 @@ func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 			Text:   txt,
 			Box:    b,
 			Conf:   conf,
-			Region: FrameRegion(b),
+			Region: frameRegion(b),
 		})
 	}
 
@@ -263,14 +263,14 @@ func ParsePicgrepJSON(raw []byte, minConf float64) (*Result, error) {
 		}
 	}
 
-	res.Lines = ReconstructLines(res.Spans)
+	res.Lines = reconstructLines(res.Spans)
 	res.Text = strings.Join(res.Lines, "\n")
 	return res, nil
 }
 
-// FrameRegion maps a normalized [0.0, 1.0] box center to picgrep's @region vocabulary
+// frameRegion maps a normalized [0.0, 1.0] box center to picgrep's @region vocabulary
 // (@top-left, @top, @top-right, @left, @center, @right, @bottom-left, @bottom, @bottom-right).
-func FrameRegion(b Box) string {
+func frameRegion(b Box) string {
 	cx := (b[0] + b[2]) * 0.5
 	cy := (b[1] + b[3]) * 0.5
 
@@ -300,9 +300,9 @@ func FrameRegion(b Box) string {
 	}
 }
 
-// ReconstructLines groups 2D OCR bounding boxes into natural top-to-bottom, left-to-right
+// reconstructLines groups 2D OCR bounding boxes into natural top-to-bottom, left-to-right
 // reading lines so multi-column UI screenshots and receipts read cleanly in the pager.
-func ReconstructLines(spans []Span) []string {
+func reconstructLines(spans []Span) []string {
 	if len(spans) == 0 {
 		return nil
 	}
@@ -415,7 +415,7 @@ func DrawBoxes(src image.Image, spans []Span) *image.RGBA {
 		y1 := min(max(int(math.Round(bx[1]*float64(h))), 0), h-1)
 		x2 := min(max(int(math.Round(bx[2]*float64(w))), x1), w-1)
 		y2 := min(max(int(math.Round(bx[3]*float64(h))), y1), h-1)
-		drawRect2px(dst, x1, y1, x2, y2, EmeraldBoxColor)
+		drawRect2px(dst, x1, y1, x2, y2, emeraldBoxColor)
 	}
 	return dst
 }

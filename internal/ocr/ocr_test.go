@@ -39,9 +39,9 @@ func TestParsePicgrepJSONRegionsAndReadingOrder(t *testing.T) {
     }
   }
 ]`
-	res, err := ParsePicgrepJSON([]byte(sample), 0.5)
+	res, err := parsePicgrepJSON([]byte(sample), 0.5)
 	if err != nil {
-		t.Fatalf("ParsePicgrepJSON failed: %v", err)
+		t.Fatalf("parsePicgrepJSON failed: %v", err)
 	}
 	if res.Backend != "picgrep" || res.Pack != "ocr/rapid" || len(res.Spans) != 3 {
 		t.Fatalf("unexpected parsed metadata/spans: %+v", res)
@@ -51,7 +51,7 @@ func TestParsePicgrepJSONRegionsAndReadingOrder(t *testing.T) {
 		t.Fatalf("unexpected reading-order lines: %+v", res.Lines)
 	}
 
-	// Verify all 9 FrameRegion quadrants
+	// Verify all 9 frameRegion quadrants
 	cases := []struct {
 		box  Box
 		want string
@@ -67,20 +67,20 @@ func TestParsePicgrepJSONRegionsAndReadingOrder(t *testing.T) {
 		{Box{0.80, 0.80, 0.90, 0.90}, "@bottom-right"},
 	}
 	for _, tc := range cases {
-		if got := FrameRegion(tc.box); got != tc.want {
-			t.Errorf("FrameRegion(%v) = %q, want %q", tc.box, got, tc.want)
+		if got := frameRegion(tc.box); got != tc.want {
+			t.Errorf("frameRegion(%v) = %q, want %q", tc.box, got, tc.want)
 		}
 	}
 
 	// Fallback to matched_boxes when outputs map is empty
 	fallbackJSON := `[{"matched_boxes":[{"label":"text:Error 500","package_id":"ocr/english","box":[0.4,0.05,0.6,0.1],"conf":0.91}],"outputs":{}}]`
-	fbRes, err := ParsePicgrepJSON([]byte(fallbackJSON), 0.5)
+	fbRes, err := parsePicgrepJSON([]byte(fallbackJSON), 0.5)
 	if err != nil || fbRes.Text != "Error 500" || fbRes.Pack != "ocr/english" {
 		t.Fatalf("unexpected fallback parse: %+v err=%v", fbRes, err)
 	}
 
 	// Negative: invalid JSON rejected cleanly
-	if _, err := ParsePicgrepJSON([]byte("{not-json"), 0); err == nil {
+	if _, err := parsePicgrepJSON([]byte("{not-json"), 0); err == nil {
 		t.Fatal("expected JSON parse error")
 	}
 }
@@ -90,12 +90,12 @@ func TestDrawBoxesAndRenderReport(t *testing.T) {
 	spans := []Span{{Text: "Error 500", Box: Box{0.25, 0.20, 0.75, 0.60}, Conf: 0.95, Region: "@top"}}
 	annotated := DrawBoxes(base, spans)
 
-	// Top edge pixel at (10, 6) should be painted in EmeraldBoxColor, while base remains untouched (0,0,0,0).
+	// Top edge pixel at (10, 6) should be painted in emeraldBoxColor, while base remains untouched (0,0,0,0).
 	if base.RGBAAt(10, 6) != (color.RGBA{}) {
 		t.Fatal("DrawBoxes must not mutate input image")
 	}
-	if got := annotated.RGBAAt(10, 6); got != EmeraldBoxColor {
-		t.Errorf("expected emerald border pixel %v at (10,6), got %v", EmeraldBoxColor, got)
+	if got := annotated.RGBAAt(10, 6); got != emeraldBoxColor {
+		t.Errorf("expected emerald border pixel %v at (10,6), got %v", emeraldBoxColor, got)
 	}
 
 	rep := string(RenderReport("screen.png", &Result{
