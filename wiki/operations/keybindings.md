@@ -36,7 +36,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `r` | Reload file from disk (keeps cached copy if deleted) |
 | `y` | Copy focused link or current file path to clipboard (OSC 52) |
 | `?` | Open in-app keybinding help overlay |
-| `q` | Quit |
+| `q` | Step back one level when opened from a folder/link; quit at top level (`Ctrl-C` always quits) |
 
 ## Search & Filter
 
@@ -71,6 +71,7 @@ Press `?` inside FileLens at any time to open the built-in keybinding overlay.
 | `r` | Refresh directory (walks up to nearest existing ancestor if deleted) |
 | `i` | Open quick metadata popup (`spot`) |
 | `y` | Copy selected path to clipboard (OSC 52) |
+| `q` / `Esc` | Step up to parent folder when deeper than launch directory; quit at launch directory (`Ctrl-C` always quits) |
 
 ## Format & Media Toggles
 

@@ -13,12 +13,12 @@ Open source code, logs, archives, images, audio tags, PDFs, EPUBs, or directorie
 
 - **File inspectors**:
   - **Archives**: `.zip` and `.iso` (ISO 9660) browsing with in-memory file preview (`Enter`).
-  - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), EXIF/PNG metadata (`m`), and optional `picgrep` OCR (`o` searchable text, `b` bounding boxes, `--ocr`).
+  - **Images**: PNG, JPEG, GIF, WebP, and HEIC/HEIF via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), lazy EXIF/PNG metadata (`m`), optional `heif-convert`/`heif-dec`/`sips` HEIC preview (metadata fallback otherwise), and optional `picgrep` OCR (`o` searchable text, `b` bounding boxes, `--ocr`).
   - **Audio**: MP3 (ID3v1/v2) and FLAC tags, stream properties, and embedded cover art (metadata only, no playback).
   - **EPUB**: Built-in reader with Table of Contents, word wrap, and cover art (`v`).
   - **PDF**: Built-in text and metadata extraction, optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`), and scanned PDF OCR (`o` searchable text, `b` bounding boxes in visual view, `--ocr`).
   - **BitTorrent & binary**: `.torrent` InfoHash, trackers, and file list; automatic hex + ASCII dump for binary files.
-- **Metadata output (`-m` / `--json`)**: Quick summary for any file type, with JSON output for scripting or `jq`.
+- **Metadata (`-m` / `--json`) & Folder Graph (`--graph`)**: Quick metadata summary for any file type, or one-shot read-only directory graph JSON (`--graph`, `--depth`, `--peek`, `-m`, `-a`) for scripting and AI agents.
 - **Self-upgrade (`--upgrade`)**: Downloads the latest release, verifies SHA-256 `checksums.txt`, prevents downgrades, and replaces the binary atomically.
 
 ## Install
@@ -69,6 +69,7 @@ fl book.epub                # EPUB reader with TOC, word wrap, and 'v' cover art
 fl song.flac                # Audio tags, stream info & embedded cover art
 fl -m photo.jpg             # Metadata-only summary (EXIF, dimensions, size)
 fl -m --json *.flac         # Machine-readable JSON metadata
+fl --graph --depth 3 --peek 10 ./src  # Read-only directory graph JSON for AI agents
 fl --lines 10-30 main.go    # Pane mode (1-based inclusive line range)
 fl --cat data.json          # Print highlighted output and exit
 cat app.log | fl            # Stream stdin into interactive pager
@@ -85,7 +86,7 @@ Press `P` (`Shift+P`) in any interactive view to open the **Plugins & Mods** dra
 
 Precedence order is `defaults < ~/.config/filelens/config.json < environment variables < CLI flags`:
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_OCR`, `FILELENS_PICGREP`, `FILELENS_PLUGINS`, `FILELENS_CONFIG` (`none` disables disk config), `FILELENS_MEM_LIMIT` (MiB, default `512`).
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_OCR`, `FILELENS_PICGREP`, `FILELENS_PLUGINS`, `FILELENS_GRAPH`, `FILELENS_GRAPH_DEPTH`, `FILELENS_GRAPH_PEEK`, `FILELENS_GRAPH_PEEK_BYTES`, `FILELENS_GRAPH_MAX_NODES`, `FILELENS_GRAPH_MAX_BYTES`, `FILELENS_CONFIG` (`none` disables disk config), `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
 See the [Project Wiki](wiki/index.md) for architecture, runbooks, and [Supported Files](wiki/architectures/supported-files.md).
 
@@ -96,7 +97,7 @@ make help        # List all targets
 make test        # Run unit, snapshot, and PTY E2E tests
 make lint        # Run go vet, gofmt, and wiki-engine lint check
 make vuln        # Run govulncheck
-make fuzz        # Run FuzzParseArgs
+make fuzz        # Run CLI and parser fuzz targets
 ```
 
 ## License

@@ -10,9 +10,9 @@ FileLens is a fast, tiny, strictly **read-only** Go terminal file viewer (`less`
 - Read-only `.zip` and ISO 9660 (`.iso`) inspection with in-memory drill-down (`internal/archive`, capped at 100,000 entries and 32 MiB per previewed entry).
 - Pure-Go EPUB book reader (`internal/epub`) with OPF metadata, spine chapters, XHTML-to-Markdown rendering, automatic word wrap, and `v` cover art view.
 - Pure-Go PDF text/metadata extractor (`internal/pdf` + `internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual pages.
-- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`, `z` scale modes, `100` MP pixel-bomb guard) (`internal/image`) with optional `picgrep`-backed OCR text & bounding-box overlay (`internal/ocr`).
+- Tiered terminal image viewer (Kitty Graphics Protocol + 24-bit TrueColor half-block `▀`, `z` scale modes, `100` MP pixel-bomb guard, lazy metadata) (`internal/image`), pure-Go ISOBMFF HEIC metadata + optional external preview (`internal/heic`), and optional `picgrep`-backed OCR text & bounding-box overlay (`internal/ocr`).
 - Pure-Go MP3 (ID3v1/v2 + MPEG) and FLAC (`STREAMINFO`/`VORBIS_COMMENT`/`PICTURE`) tag + cover-art viewer (`internal/audio`).
-- Unified `-m` / `--meta` (+ `--json`) metadata mode across EPUB, PDF, audio, images (EXIF/PNG chunks), zip/ISO archives, torrents, and text/code (`internal/meta`).
+- Unified `-m` / `--meta` (+ `--json`) metadata mode across EPUB, PDF, audio, images (EXIF/HEIC/PNG chunks), zip/ISO archives, torrents, and text/code (`internal/meta`), plus read-only `--graph` directory tree JSON (`internal/graph`).
 - Runtime CPU/RAM/loop safeguards (`internal/guard`: `FILELENS_MEM_LIMIT`, `16 MiB` transform cap, `--debug` stall watchdog).
 
 ## Standard Commands (Makefile)
@@ -23,7 +23,7 @@ Always prefer `make` targets for consistency:
 - `make test` — Run all unit, snapshot, and real-binary PTY E2E tests.
 - `make test-unit` — Fast unit & deterministic `80x24` renderer snapshot tests (`./internal/...`).
 - `make test-e2e` — Real-binary PTY end-to-end tests (`./test/e2e/...`).
-- `make fuzz` — Run `FuzzParseArgs` for 15s.
+- `make fuzz` — Run CLI and parser fuzz targets (15s each).
 - `make lint` — Run `go vet ./...`, check `gofmt`, and run `wiki-engine lint`.
 - `make vuln` — Run `govulncheck ./...`.
 - `make bench` — Run `-benchmem` benchmarks on hot paths.
@@ -54,6 +54,8 @@ internal/
   upgrade/                 # Fail-closed self-upgrade (SHA-256 + gh attestation + downgrade guard)
   archive/                 # Read-only archive/zip Central Directory inspector + drill-down
   image/                   # Kitty Graphics + 24-bit TrueColor half-block renderer
+  heic/                    # Pure-Go ISOBMFF HEIC/HEIF metadata & EXIF parser + optional preview
+  graph/                   # Read-only --graph directory JSON builder with bounded UTF-8 peeks
   ocr/                     # Optional picgrep-backed local ONNX OCR, @region tags & box overlay
   audio/                   # Zero-dep MP3 & FLAC header/tag/cover-art parsers
   meta/                    # Unified metadata extractor (EXIF, PNG, audio, zip, text) + JSON/table

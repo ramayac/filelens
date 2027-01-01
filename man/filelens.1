@@ -26,6 +26,9 @@ Emit metadata as JSON (implies \fB\-m\fR).
 .B \-\-cat
 Print syntax-highlighted content to stdout and exit.
 .TP
+.B \-\-graph
+Emit a read-only directory tree graph as JSON to stdout and exit. Supports \fB\-\-depth\fR, \fB\-\-peek\fR, \fB\-\-peek\-bytes\fR, \fB\-a\fR/\fB\-\-all\fR, \fB\-m\fR/\fB\-\-meta\fR, \fB\-\-max\-nodes\fR, and \fB\-\-max\-bytes\fR.
+.TP
 .BI \-\-lines " M-N"
 Pane mode: print 1-based inclusive line range M\-N and exit.
 .TP
@@ -92,9 +95,12 @@ Print version and exit.
 \fBw\fR word wrap, \fBp\fR JSON pretty, \fBt\fR CSV table, \fBS\fR mask .env secrets,
 \fBv\fR visual Mermaid/PDF/EPUB cover, \fBo\fR image/PDF OCR text, \fBb\fR image/visual-PDF OCR bounding boxes,
 \fBz\fR cycle image/PDF scale (\fBfit\fR/\fBwide\fR/\fBorig\fR),
-\fBc\fR NFO CP437 decode, \fBP\fR Plugins & Mods drawer, \fB?\fR help overlay, \fBy\fR copy path (OSC 52), \fBi\fR dir info popup, \fBq\fR quit.
+\fBc\fR NFO CP437 decode, \fBP\fR Plugins & Mods drawer, \fB?\fR help overlay, \fBy\fR copy path (OSC 52), \fBi\fR dir info popup, \fBq\fR step back one level when nested or quit at top level (\fBCtrl\-C\fR always quits).
 .SH ENVIRONMENT
 \fBNO_COLOR\fR, \fBFILELENS_THEME\fR, \fBFILELENS_TABSIZE\fR, \fBFILELENS_MOUSE\fR,
 \fBFILELENS_LINE_NUMBERS\fR, \fBFILELENS_WRAP\fR, \fBFILELENS_BROWSE\fR,
 \fBFILELENS_CSV_TABLE\fR, \fBFILELENS_MASK_SECRETS\fR, \fBFILELENS_RAW_ANSI\fR,
-\fBFILELENS_ICONS\fR, \fBFILELENS_OCR\fR, \fBFILELENS_PICGREP\fR, \fBFILELENS_PLUGINS\fR, \fBFILELENS_CONFIG\fR, \fBFILELENS_MEM_LIMIT\fR (MiB, default 512).
+\fBFILELENS_ICONS\fR, \fBFILELENS_OCR\fR, \fBFILELENS_PICGREP\fR, \fBFILELENS_PLUGINS\fR,
+\fBFILELENS_GRAPH\fR, \fBFILELENS_GRAPH_DEPTH\fR, \fBFILELENS_GRAPH_PEEK\fR,
+\fBFILELENS_GRAPH_PEEK_BYTES\fR, \fBFILELENS_GRAPH_MAX_NODES\fR, \fBFILELENS_GRAPH_MAX_BYTES\fR,
+\fBFILELENS_CONFIG\fR, \fBFILELENS_MEM_LIMIT\fR (MiB, default 512).

@@ -8,6 +8,13 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2027-01-01] ingest | v0.9.1 polish: HEIC metadata/preview, --graph JSON, nested q back, parser fuzzing, and UX cleanup
+
+- Trimmed dead exports (`plugin.GroupMetadata`, `RunDrawer` `changed bool`, `pdfview.RenderText`, unexported `builtins.buildViewerExtraKeys`) and reused `RunPager`'s resolved `ActionSpecs` in `cmd/filelens/interactive.go`.
+- Added transient `Running OCR…` / `Running PDF OCR…` status bar feedback, lazy image metadata loading (`m`/`i`), `config.json` option hints in the `P` drawer, and nested `q` back-navigation across files and subfolders (`Ctrl+C` always quits).
+- Added parser fuzz targets (`pdf.Parse`, `epub.Parse`, `archive.FromBytes`, `torrent.Parse`, `ocr` JSON, `heic.Parse`), enabled `fuzz-gate` in `release.yml` + monthly schedule in `fuzz.yml`, and lifted coverage on `internal/meta`, `internal/image`, and `internal/pdf` to ~80%.
+- Added pure-Go ISOBMFF HEIC metadata + optional visual preview (`internal/heic`) and read-only `--graph` directory JSON output (`internal/graph`), promoting `wiki/architectures/folder-graph-json.md` to `lifecycle: current`.
+
 ## [2027-01-01] ingest | Harden OCR plugin boundaries, viewer overlays, and metadata contract
 
 - Added `CatOverridePlugin`, `meta.EnrichTarget`, and `sync.RWMutex` state guards so `ocrPlugin` decouples completely from `imageInspector` and `pdfInspector` while enriching both images (disk and in-memory/archive entries) and scanned PDFs under `-m --ocr`.

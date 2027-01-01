@@ -12,7 +12,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [prologue/schema.md](prologue/schema.md) | Required structure and maintenance contract.
 - [prologue/phases.md](prologue/phases.md) | Phase rollout plan.
 - [prologue/repo-map.md](prologue/repo-map.md) | Current repo architecture and build path.
-- [prologue/plans-and-safeguards.md](prologue/plans-and-safeguards.md) | Implemented CPU/RAM/loop safeguards and planned HEIC image reader design.
+- [prologue/plans-and-safeguards.md](prologue/plans-and-safeguards.md) | Implemented CPU/RAM/loop safeguards, HEIC reader, parser fuzzing, and planned custom themes.
 - [prologue/log.md](prologue/log.md) | Append-only timeline of wiki maintenance.
 
 ## Operations
@@ -31,7 +31,7 @@ description: "Catalog of all FileLens wiki pages with one-line descriptions."
 - [architectures/inspectors-and-navigation.md](architectures/inspectors-and-navigation.md) | Read-only ZIP/ISO/image/audio/torrent inspectors, metadata mode, link history, and Browse Mode.
 - [architectures/supported-files.md](architectures/supported-files.md) | Complete reference of text, code, book, media, archive, and binary formats.
 - [architectures/security-and-self-upgrade.md](architectures/security-and-self-upgrade.md) | DoS protections, 12-factor config, and fail-closed self-upgrade flow.
-- [architectures/folder-graph-json.md](architectures/folder-graph-json.md) | Draft plan for one-shot directory graph JSON output with metadata and peeks for AI agents.
+- [architectures/folder-graph-json.md](architectures/folder-graph-json.md) | One-shot directory graph JSON output (`--graph`) with metadata and peeks for AI agents.
 
 ## Decisions
 

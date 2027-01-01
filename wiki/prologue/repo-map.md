@@ -33,7 +33,9 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `internal/nav/` — Back and forward history stack and Markdown, HTML, M3U, and Go import link resolver.
 - `internal/fsnav/` — Read-only Browse Mode (`-b` / `--browse`) for sibling stepping and directory browsing.
 - `internal/archive/` — Read-only `.zip` and ISO 9660 (`.iso`) browsers with in-memory preview.
-- `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer with in-memory overlay toggle hooks.
+- `internal/image/` — Kitty Graphics Protocol and 24-bit TrueColor half-block (`▀`) image viewer with lazy metadata loading and in-memory overlay toggle hooks.
+- `internal/heic/` — Pure-Go ISOBMFF HEIC/HEIF metadata & EXIF parser with optional `heif-convert`/`heif-dec`/`sips` pixel preview.
+- `internal/graph/` — Read-only `--graph` directory tree JSON builder with bounded UTF-8 peeks, symlink loop protection, and optional `-m` metadata enrichment.
 - `internal/ocr/` — Optional `picgrep`-backed local ONNX OCR runner, reading-order line grouping, `@region` anchors, and emerald bounding-box renderer.
 - `internal/audio/` — Pure-Go MP3 and FLAC tag, stream info, and embedded cover-art viewer.
 - `internal/pdf/` — Pure-Go PDF text and metadata extractor (`internal/pdf/gopdf`) with loop guards and optional `pdftoppm`/`mutool` visual page mode.
@@ -42,7 +44,7 @@ FileLens (`fl`) is a fast, read-only terminal file viewer and inspector written 
 - `internal/hex/` — Canonical 16-byte hex and ASCII dump formatter for binary files.
 - `internal/upgrade/` — Fail-closed self-upgrade with SHA-256 verification, downgrade guard, and atomic swap.
 - `test/e2e/` — Real-binary pseudo-terminal (PTY) end-to-end tests.
-- `.github/workflows/` — SHA-pinned CI (`ci.yml`), manual argument fuzzing (`fuzz.yml`), and hardened release (`release.yml`).
+- `.github/workflows/` — SHA-pinned CI (`ci.yml`), scheduled + manual parser fuzzing (`fuzz.yml`), and hardened release with `fuzz-gate` (`release.yml`).
 
 ## Generated Artifacts
 
@@ -57,7 +59,7 @@ make build      # Build static CGO_ENABLED=0 binary and fl symlink
 make test       # Run all unit, snapshot, and PTY E2E tests
 make lint       # Run go vet, gofmt, and wiki-engine lint checks
 make vuln       # Run govulncheck vulnerability scan
-make fuzz       # Run FuzzParseArgs for 15 seconds
+make fuzz       # Run CLI and parser fuzz targets (15s each)
 ```
 
 ## Related
