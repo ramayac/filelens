@@ -426,6 +426,13 @@ EOF
 		if ok, err := host.RenderCat(&scannedCat, scannedTarget, plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}); !ok || err != nil || !strings.Contains(scannedCat.String(), "Hello OCR") {
 			t.Fatalf("expected scanned PDF --ocr RenderCat via CatOverridePlugin, ok=%v err=%v out=%q", ok, err, scannedCat.String())
 		}
+		// Disabling 'pdf' must skip PDF OCR enrichment cleanly
+		_, _ = host.SetEnabled("pdf", false, "")
+		noPDFInfo, err := meta.ExtractWithOptions("scanned.pdf", scannedPDF, reg, host.MetaExtractOptions())
+		_, _ = host.SetEnabled("pdf", true, "")
+		if err != nil || noPDFInfo.Properties["ocr_text"] != "" {
+			t.Fatalf("expected PDF OCR skipped when pdf plugin disabled, got %+v err=%v", noPDFInfo, err)
+		}
 	}
 
 	// 3. ViewerActions on ViewerImage ('o' pager + 'b' ToggleOverlay)
