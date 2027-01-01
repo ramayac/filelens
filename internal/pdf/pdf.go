@@ -302,10 +302,27 @@ func RunVisual(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, 
 
 // RunVisualWithExtras renders PDF pages visually with optional plugin-contributed ExtraKeys.
 func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
+	startPage := 1
+	return RunVisualAtPage(tty, pdfPath, doc, &startPage, cfg, multiFile, extraKeys)
+}
+
+// RunVisualAtPage renders PDF pages visually starting at *pagePtr (1-based), updating *pagePtr
+// as the user navigates so sub-views (like 'o' page OCR) know and preserve the active page.
+func RunVisualAtPage(tty *term.TTY, pdfPath string, doc *Document, pagePtr *int, cfg config.Config, multiFile bool, extraKeys []imageview.ExtraKey) (nav.BrowseAction, error) {
 	if doc.NumPages <= 0 {
 		return nav.BrowseSwitchToText, nil
 	}
 	curPage := 1
+	if pagePtr != nil && *pagePtr >= 1 && *pagePtr <= doc.NumPages {
+		curPage = *pagePtr
+	}
+	syncPage := func(next int) {
+		curPage = next
+		if pagePtr != nil {
+			*pagePtr = curPage
+		}
+	}
+	syncPage(curPage)
 	cachedPage := 0
 	var cachedImg image.Image
 	var cachedKittyB64 string
@@ -320,9 +337,13 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 		"← / →            Prev / next sibling (Browse Mode)",
 		"Home / u         Parent folder (Browse Mode)",
 	}
+	var extraHints string
 	for _, ek := range extraKeys {
 		if ek.HelpLine != "" {
 			helpLines = append(helpLines, ek.HelpLine)
+		}
+		if ek.Hint != "" {
+			extraHints += "  " + ek.Hint
 		}
 	}
 	if multiFile {
@@ -361,9 +382,9 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 		},
 		RenderBody: func(dst *bytes.Buffer, proto imageview.Protocol, w, h, bodyH int, scaleMode imageview.ScaleMode) string {
 			imageview.WriteFrameCached(dst, cachedImg, cachedKittyB64, proto, w, h, bodyH, scaleMode, 1.0, cfg.NoColor)
-			hints := "?:help  n/p:page  z:size  y:copy  v:text  q:quit"
+			hints := "?:help  n/p:page  z:size  y:copy" + extraHints + "  v:text  q:quit"
 			if cfg.Browse {
-				hints = "?:help  n/p:page  z:size  y:copy  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
+				hints = "?:help  n/p:page  z:size  y:copy" + extraHints + "  ◀/▶:sibling  Home/u:dir  v:text  q:quit"
 			}
 			if multiFile {
 				hints = "{/}:file  " + hints
@@ -374,11 +395,11 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 			switch ev.Kind {
 			case term.KeyPgDn, term.KeyDown:
 				if curPage < doc.NumPages {
-					curPage++
+					syncPage(curPage + 1)
 				}
 			case term.KeyPgUp, term.KeyUp:
 				if curPage > 1 {
-					curPage--
+					syncPage(curPage - 1)
 				}
 			case term.KeyRune:
 				switch ev.Rune {
@@ -386,16 +407,16 @@ func RunVisualWithExtras(tty *term.TTY, pdfPath string, doc *Document, cfg confi
 					return nav.BrowseSwitchToText, true
 				case 'n', ' ', 'j':
 					if curPage < doc.NumPages {
-						curPage++
+						syncPage(curPage + 1)
 					}
 				case 'p', 'b', 'k':
 					if curPage > 1 {
-						curPage--
+						syncPage(curPage - 1)
 					}
 				case 'g':
-					curPage = 1
+					syncPage(1)
 				case 'G':
-					curPage = doc.NumPages
+					syncPage(doc.NumPages)
 				}
 			}
 			return nav.BrowseQuit, false

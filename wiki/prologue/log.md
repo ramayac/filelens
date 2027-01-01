@@ -8,6 +8,12 @@ description: "Append-only timeline of wiki maintenance activity."
 
 Append-only timeline of wiki maintenance activity.
 
+## [2027-01-01] ingest | Add picgrep-backed OCR plugin for images and scanned PDFs
+
+- Added `internal/ocr` (`picgrep --json --no-auto-install` runner, reading-order line reconstruction, 9 `@region` frame anchors, and 2px emerald bounding-box drawing) and `internal/plugin/builtins/ocr_plugin.go`.
+- Enabled `o` searchable OCR text pager and `b` bounding-box overlay in the image viewer, `o` page OCR in PDF text and visual PDF views, and `--ocr` (`FILELENS_OCR`, `FILELENS_PICGREP`) in `--cat` and `-m` / `--json` modes.
+- Updated `wiki/prologue/repo-map.md`, `wiki/architectures/inspectors-and-navigation.md`, `wiki/architectures/supported-files.md`, `wiki/operations/keybindings.md`, `wiki/operations/install-and-upgrade.md`, `AGENTS.md`, `README.md`, and `man/filelens.1`.
+
 ## [2027-01-01] ingest | Add PluginHost, P Plugins drawer, and XDG config.json persistence
 
 - Added `internal/plugin` (`Host`, narrow opt-in capability interfaces, atomic `0600` `~/.config/filelens/config.json` persistence, `--list-plugins` / `--plugins`, and the grouped `P` Plugins & Mods drawer) and registered all built-in inspectors, transforms, and media helpers in `internal/plugin/builtins`.

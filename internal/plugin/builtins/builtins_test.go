@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"image"
 	"image/png"
@@ -181,6 +182,16 @@ func TestBuiltinsConfigValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected invalid transform mode to be rejected")
 	}
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"ocr": {Options: map[string]json.RawMessage{"min_conf": json.RawMessage("0.65")}},
+	}); err != nil {
+		t.Fatalf("expected valid ocr min_conf=0.65, got %v", err)
+	}
+	if err := host.ValidateConfigs(map[string]plugin.PluginConfig{
+		"ocr": {Options: map[string]json.RawMessage{"min_conf": json.RawMessage("1.5")}},
+	}); err == nil {
+		t.Fatal("expected out-of-range ocr min_conf=1.5 to fail validation")
+	}
 }
 
 func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
@@ -227,8 +238,8 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 		t.Fatalf("pdf InspectInteractive failed: res=%+v err=%v", pdfRes, err)
 	}
 	vActs := host.ViewerActions(plugin.ViewerContext{Kind: plugin.ViewerPager, Name: pdfPath, DiskPath: pdfPath, Meta: pdfRes.DocMeta, Host: host, Reg: reg})
-	if len(vActs) != 1 || vActs[0].Key != 'v' {
-		t.Fatalf("expected 'v' ViewerAction from pdf_visual, got %+v", vActs)
+	if len(vActs) != 2 || vActs[0].Key != 'v' || vActs[1].Key != 'o' {
+		t.Fatalf("expected 'v' (pdf_visual) and 'o' (ocr) ViewerActions, got %+v", vActs)
 	}
 
 	// 3. Image inspector (--cat and interactive)
@@ -321,5 +332,74 @@ func TestBuiltinsCatAndInteractiveAcrossFormats(t *testing.T) {
 	}
 	if res, err := host.InspectInteractive(newQuitTTY(), epubTarget, env); err != nil || !res.Handled {
 		t.Fatalf("archive InspectInteractive failed: res=%+v err=%v", res, err)
+	}
+}
+
+func TestOCRPluginCatMetaAndViewerActions(t *testing.T) {
+	dir := t.TempDir()
+	fakePicgrep := filepath.Join(dir, "picgrep")
+	script := `#!/bin/sh
+cat <<'EOF'
+[{"path":"p.png","blake3":"b","matched_boxes":[],"outputs":{"ocr/rapid":{"ocr_spans":[{"text":"Hello OCR","box":[0.1,0.1,0.4,0.2],"conf":0.95}]}}}]
+EOF
+`
+	if err := os.WriteFile(fakePicgrep, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FILELENS_PICGREP", fakePicgrep)
+
+	host := NewDefaultHost()
+	reg := all.DefaultRegistry()
+	cfg := config.Default()
+	cfg.NoColor = true
+	cfg.OCR = true
+	if err := host.Sync(nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	pngBytes := buildPNGWithTextChunk(t, "Comment", "ocr")
+	imgPath := filepath.Join(dir, "ocr.png")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --ocr --cat on image emits plain OCR text
+	imgTarget := plugin.Target{Name: imgPath, DiskPath: imgPath, Head: pngBytes, Size: int64(len(pngBytes)), Regular: true}
+	var catOut bytes.Buffer
+	if ok, err := host.RenderCat(&catOut, imgTarget, plugin.InspectEnv{Cfg: cfg, Reg: reg, Host: host}); !ok || err != nil || strings.TrimSpace(catOut.String()) != "Hello OCR" {
+		t.Fatalf("image --ocr RenderCat failed: ok=%v err=%v out=%q", ok, err, catOut.String())
+	}
+
+	// 2. -m --ocr enriches metadata
+	info, err := meta.ExtractWithOptions(imgPath, nil, reg, MetaOptionsForHost(host))
+	if err != nil || info.Properties["ocr_text"] != "Hello OCR" || info.Properties["ocr_pack"] != "ocr/rapid" {
+		t.Fatalf("MetaOptionsForHost --ocr failed: info=%+v err=%v", info, err)
+	}
+
+	// 3. ViewerActions on ViewerImage ('o' pager + 'b' ToggleOverlay)
+	fOut, err := os.CreateTemp(dir, "tty-*.out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fOut.Close()
+	quitTTY := term.NewTestTTY(fOut, term.KeyEvent{Kind: term.KeyRune, Rune: 'q'})
+
+	acts := host.ViewerActions(plugin.ViewerContext{
+		Kind:     plugin.ViewerImage,
+		Name:     imgPath,
+		DiskPath: imgPath,
+		Data:     pngBytes,
+		Host:     host,
+		Reg:      reg,
+	})
+	if len(acts) != 2 || acts[0].Key != 'o' || acts[1].Key != 'b' {
+		t.Fatalf("expected 'o' and 'b' OCR actions on ViewerImage, got %+v", acts)
+	}
+	if _, err := acts[0].Run(quitTTY, cfg, false); err != nil {
+		t.Fatalf("OCR 'o' pager action failed: %v", err)
+	}
+	ann, badge, msg, err := acts[1].ToggleOverlay(image.NewRGBA(image.Rect(0, 0, 20, 20)))
+	if err != nil || ann == nil || badge != "ocr:1" || !strings.Contains(msg, "1 span(s)") {
+		t.Fatalf("OCR 'b' ToggleOverlay failed: badge=%q msg=%q err=%v", badge, msg, err)
 	}
 }

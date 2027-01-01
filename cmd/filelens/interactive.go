@@ -257,10 +257,7 @@ func runPagerPluginAction(tty *term.TTY, host *plugin.Host, reg *lang.Registry, 
 }
 
 func extractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
-	var opts meta.ExtractOptions
-	if host != nil {
-		opts = host.MetaExtractOptions()
-	}
+	opts := builtins.MetaOptionsForHost(host)
 	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
 		return meta.FormatLines(mi)
 	}

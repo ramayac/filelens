@@ -64,6 +64,18 @@ sudo apt-get install -y --no-install-recommends poppler-utils
 # or: sudo apt-get install -y --no-install-recommends mupdf-tools
 ```
 
+## Optional Local OCR Tool (`picgrep`)
+
+The built-in `ocr` plugin runs [`picgrep`](https://github.com/sunmodza/picgrep) (`picgrep --json --no-auto-install 'text:/./' <image>`) locally with zero telemetry and zero network calls. Install `picgrep` and preload an OCR pack (`ocr/rapid` or `ocr/english`) to unlock `o` searchable OCR text, `b` bounding boxes, and `--ocr` CLI output:
+
+```bash
+brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
+brew install sunmodza/picgrep/picgrep
+picgrep setup
+```
+
+Set `FILELENS_PICGREP=/path/to/picgrep` if the binary is installed outside `$PATH`.
+
 ## Copying Text
 
 1. Mouse capture is off by default. Drag to select text in your terminal and press `Cmd+C` (macOS) or `Ctrl+Shift+C` (Linux).

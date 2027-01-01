@@ -116,7 +116,7 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 	u := UsageText("v0.3.0")
 	for _, want := range []string{
 		"--meta", "--json", "--cat", "--lines", "--browse",
-		"--plugins", "--list-plugins",
+		"--ocr", "--plugins", "--list-plugins",
 		"--upgrade", "--from-source", "--require-attestation",
 		"--line-numbers", "--wrap", "--raw-ansi", "--mouse",
 		"--mask-secrets", "--csv-table", "--theme", "--icons", "--tabsize",
@@ -124,7 +124,8 @@ func TestUsageTextCoversAllFlagsAndEnv(t *testing.T) {
 		"NO_COLOR", "FILELENS_THEME", "FILELENS_TABSIZE",
 		"FILELENS_MOUSE", "FILELENS_LINE_NUMBERS", "FILELENS_WRAP",
 		"FILELENS_BROWSE", "FILELENS_CSV_TABLE", "FILELENS_MASK_SECRETS",
-		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_PLUGINS",
+		"FILELENS_RAW_ANSI", "FILELENS_ICONS", "FILELENS_OCR",
+		"FILELENS_PICGREP", "FILELENS_PLUGINS",
 		"FILELENS_CONFIG", "FILELENS_MEM_LIMIT",
 	} {
 		if !strings.Contains(u, want) {

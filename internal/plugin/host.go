@@ -133,14 +133,15 @@ const (
 
 // ViewerContext describes the currently displayed view for ViewerActionPlugins.
 type ViewerContext struct {
-	Kind     ViewerKind
-	Name     string
-	DiskPath string
-	Language lang.Language
-	Data     []byte
-	Meta     any
-	Host     *Host
-	Reg      *lang.Registry
+	Kind       ViewerKind
+	Name       string
+	DiskPath   string
+	Language   lang.Language
+	Data       []byte
+	Meta       any
+	PageGetter func() int // optional 1-based current page accessor for multi-page visual viewers
+	Host       *Host
+	Reg        *lang.Registry
 }
 
 // ActionOutcome describes what happened after a ViewerActionPlugin shortcut ran.
@@ -151,12 +152,16 @@ type ActionOutcome struct {
 }
 
 // ActionSpec binds a single key shortcut contributed by an enabled ViewerActionPlugin.
+// Either Run (action/sub-view) or ToggleOverlay (in-place image overlay such as OCR boxes) is set.
 type ActionSpec struct {
-	Key      rune
-	Hint     string
-	HelpLine string
-	Run      func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
+	Key           rune
+	Hint          string
+	HelpLine      string
+	Run           func(tty *term.TTY, cfg config.Config, multiFile bool) (ActionOutcome, error)
+	ToggleOverlay imageviewOverlayFn
 }
+
+type imageviewOverlayFn = func(base any) (annotated any, badge string, statusMsg string, err error)
 
 // ViewerActionPlugin is an optional hook for plugins that contribute keybindings
 // and secondary views (e.g. 'v' visual PDF pages, 'v' EPUB cover art, or 'o' OCR)
@@ -195,8 +200,9 @@ func (e *entry) info() PluginInfo {
 // Host manages plugin registration, enable/disable transitions with rollback,
 // XDG config validation, and opt-in capability hook dispatch.
 type Host struct {
-	entries []*entry
-	byID    map[string]*entry
+	entries   []*entry
+	byID      map[string]*entry
+	activeCfg config.Config
 }
 
 // NewHost creates a Host populated with plugins in deterministic registration order.
@@ -265,6 +271,14 @@ func (h *Host) PluginConfig(id string) PluginConfig {
 		return e.cfg
 	}
 	return PluginConfig{}
+}
+
+// Config returns the active CLI/env Config last synchronized into Host.
+func (h *Host) Config() config.Config {
+	if h == nil {
+		return config.Default()
+	}
+	return h.activeCfg
 }
 
 // Infos returns immutable snapshots of all registered plugins in registration order.
@@ -341,6 +355,7 @@ func (h *Host) Sync(fileConfigs map[string]PluginConfig, cfg config.Config) erro
 	if err := h.ResolveToggles(cfg.PluginToggles); err != nil {
 		return err
 	}
+	h.activeCfg = cfg
 
 	desired := make(map[string]bool, len(h.entries))
 	for _, e := range h.entries {
@@ -553,7 +568,7 @@ func (h *Host) ViewerActions(vctx ViewerContext) []ActionSpec {
 			continue
 		}
 		for _, act := range vp.ViewerActions(vctx) {
-			if act.Key != 0 && act.Run != nil {
+			if act.Key != 0 && (act.Run != nil || act.ToggleOverlay != nil) {
 				out = append(out, act)
 			}
 		}

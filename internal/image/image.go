@@ -240,11 +240,14 @@ func DecodeSafe(data []byte) (image.Image, string, error) {
 }
 
 // ExtraKey configures an opt-in shortcut contributed by an enabled plugin to RunViewer.
+// OnPress handles imperative actions or nested views; ToggleOverlay toggles an in-memory
+// annotated image layer (such as picgrep OCR bounding boxes) in RunWithExtras.
 type ExtraKey struct {
-	Key      rune
-	Hint     string
-	HelpLine string
-	OnPress  func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
+	Key           rune
+	Hint          string
+	HelpLine      string
+	OnPress       func(tty *term.TTY) (act nav.BrowseAction, exit bool, statusMsg string, err error)
+	ToggleOverlay func(base image.Image) (annotated image.Image, badge string, statusMsg string, err error)
 }
 
 // ViewerSpec configures the shared Kitty/half-block visual viewer loop used by
@@ -403,6 +406,46 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 	zoom := 1.0
 	b := img.Bounds()
 
+	var overlayImg image.Image
+	var overlayKittyB64 string
+	var overlayBadge string
+	var overlayMsg string
+	overlayKey := rune(0)
+	showOverlay := false
+
+	wiredExtras := make([]ExtraKey, 0, len(extraKeys))
+	for _, ek := range extraKeys {
+		if ek.ToggleOverlay != nil && ek.OnPress == nil {
+			fn := ek.ToggleOverlay
+			k := ek.Key
+			ek.OnPress = func(_ *term.TTY) (nav.BrowseAction, bool, string, error) {
+				if showOverlay && overlayKey == k {
+					showOverlay = false
+					return nav.BrowseQuit, false, "overlay hidden", nil
+				}
+				if overlayImg == nil || overlayKey != k {
+					ann, badge, msg, oerr := fn(img)
+					if oerr != nil {
+						return nav.BrowseQuit, false, "", oerr
+					}
+					overlayImg = ann
+					overlayBadge = badge
+					overlayMsg = msg
+					overlayKey = k
+					overlayKittyB64 = ""
+					if DetectProtocol() == ProtocolKitty && !cfg.NoColor && ann != nil {
+						overlayKittyB64, _ = KittyBase64(ann, nil)
+					}
+				}
+				showMeta = false
+				showOverlay = overlayImg != nil
+				return nav.BrowseQuit, false, overlayMsg, nil
+			}
+		}
+		wiredExtras = append(wiredExtras, ek)
+	}
+	extraKeys = wiredExtras
+
 	helpLines := []string{
 		"z                Cycle scale mode (fit, wide, orig)",
 		"+ / -            Zoom in / out (half-block mode)",
@@ -448,7 +491,13 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 					dst.WriteString(term.ClearEOL + "\r\n")
 				}
 			} else {
-				WriteFrameCached(dst, img, kittyB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
+				dispImg := img
+				dispB64 := kittyB64
+				if showOverlay && overlayImg != nil {
+					dispImg = overlayImg
+					dispB64 = overlayKittyB64
+				}
+				WriteFrameCached(dst, dispImg, dispB64, proto, w, h, bodyH, scaleMode, zoom, cfg.NoColor)
 			}
 			hints := "?:help  z:size  m:meta  y:copy" + extraHints + "  +/-:zoom  q:quit"
 			if cfg.Browse {
@@ -457,8 +506,12 @@ func RunWithExtras(tty *term.TTY, name string, data []byte, metaLines []string, 
 			if multiFile {
 				hints = "{/}:file  " + hints
 			}
-			return fmt.Sprintf(" %s (%s %dx%d) [%s] │ %s",
-				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, hints)
+			badge := ""
+			if showOverlay && overlayBadge != "" {
+				badge = " [" + overlayBadge + "]"
+			}
+			return fmt.Sprintf(" %s (%s %dx%d) [%s]%s │ %s",
+				filepath.Base(name), strings.ToUpper(format), b.Dx(), b.Dy(), scaleMode, badge, hints)
 		},
 		OnKey: func(ev term.KeyEvent, _ *ScaleMode) (nav.BrowseAction, bool) {
 			if ev.Kind == term.KeyRune {

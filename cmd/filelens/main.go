@@ -167,7 +167,7 @@ func run(args []string) int {
 }
 
 func runMetaMode(cfg config.Config, reg *lang.Registry, host *plugin.Host) int {
-	opts := host.MetaExtractOptions()
+	opts := builtins.MetaOptionsForHost(host)
 	var infos []*meta.Info
 	if len(cfg.Files) == 0 {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, buffer.MaxNonRegularBytes))

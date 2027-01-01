@@ -3,6 +3,7 @@ package builtins
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -70,6 +71,7 @@ func NewDefaultHost() *plugin.Host {
 		&epubCoverPlugin{},
 		&pdfVisualPlugin{},
 		&exifMetaPlugin{},
+		&ocrPlugin{},
 	)
 }
 
@@ -156,28 +158,51 @@ func BuildViewerExtraKeys(host *plugin.Host, vctx plugin.ViewerContext, cfg conf
 	out := make([]imageview.ExtraKey, 0, len(specs))
 	for _, sp := range specs {
 		runFn := sp.Run
-		out = append(out, imageview.ExtraKey{
+		overlayFn := sp.ToggleOverlay
+		ek := imageview.ExtraKey{
 			Key:      sp.Key,
 			Hint:     sp.Hint,
 			HelpLine: sp.HelpLine,
-			OnPress: func(tty *term.TTY) (nav.BrowseAction, bool, string, error) {
+		}
+		if runFn != nil {
+			ek.OnPress = func(tty *term.TTY) (nav.BrowseAction, bool, string, error) {
 				oc, err := runFn(tty, cfg, multiFile)
 				return oc.BrowseAct, oc.ExitViewer, oc.StatusMsg, err
-			},
-		})
+			}
+		}
+		if overlayFn != nil {
+			ek.ToggleOverlay = func(base image.Image) (image.Image, string, string, error) {
+				ann, badge, msg, err := overlayFn(base)
+				if err != nil {
+					return nil, "", "", err
+				}
+				annImg, _ := ann.(image.Image)
+				return annImg, badge, msg, nil
+			}
+		}
+		out = append(out, ek)
 	}
 	return out
 }
 
 func extractMetaLines(path string, raw []byte, reg *lang.Registry, host *plugin.Host) []string {
-	var opts meta.ExtractOptions
-	if host != nil {
-		opts = host.MetaExtractOptions()
-	}
+	opts := MetaOptionsForHost(host)
 	if mi, err := meta.ExtractWithOptions(path, raw, reg, opts); err == nil {
 		return meta.FormatLines(mi)
 	}
 	return nil
+}
+
+// MetaOptionsForHost builds meta.ExtractOptions including host-aware enrichers (such as --ocr).
+func MetaOptionsForHost(host *plugin.Host) meta.ExtractOptions {
+	if host == nil {
+		return meta.ExtractOptions{}
+	}
+	opts := host.MetaExtractOptions()
+	opts.Enrichers = append(opts.Enrichers, func(path string, head []byte, info *meta.Info) {
+		enrichMetaWithOCR(host, path, head, info)
+	})
+	return opts
 }
 
 func openTargetReaderAt(t plugin.Target) (io.ReaderAt, int64, func(), error) {
@@ -428,10 +453,10 @@ func (*imageInspector) InspectInteractive(tty *term.TTY, t plugin.Target, env pl
 }
 
 func (*imageInspector) RenderCat(w io.Writer, t plugin.Target, env plugin.InspectEnv) (bool, error) {
-	var opts meta.ExtractOptions
-	if env.Host != nil {
-		opts = env.Host.MetaExtractOptions()
+	if handled, err := renderImageOCRCat(w, t, env); handled {
+		return true, err
 	}
+	opts := MetaOptionsForHost(env.Host)
 	info, err := meta.ExtractWithOptions(t.Name, t.Data, env.Reg, opts)
 	if err != nil {
 		return false, nil
@@ -467,6 +492,9 @@ func (*pdfInspector) parse(t plugin.Target, env plugin.InspectEnv) (*pdfview.Doc
 	allowVisual := env.Host == nil || env.Host.IsEnabled("pdf_visual")
 	if allowVisual && t.DiskPath != "" {
 		pdfview.EnrichFromPoppler(t.DiskPath, doc)
+	}
+	if t.DiskPath != "" {
+		enrichScannedPDFPages(t.DiskPath, doc, env)
 	}
 	return doc, allowVisual, nil
 }
@@ -685,15 +713,17 @@ func (*pdfVisualPlugin) ViewerActions(vctx plugin.ViewerContext) []plugin.Action
 					StatusMsg: "visual PDF requires pdftoppm (brew install poppler) or mutool",
 				}, nil
 			}
+			curPage := 1
 			extras := BuildViewerExtraKeys(vctx.Host, plugin.ViewerContext{
-				Kind:     plugin.ViewerPDFVisual,
-				Name:     pdfPath,
-				DiskPath: pdfPath,
-				Meta:     doc,
-				Host:     vctx.Host,
-				Reg:      vctx.Reg,
+				Kind:       plugin.ViewerPDFVisual,
+				Name:       pdfPath,
+				DiskPath:   pdfPath,
+				Meta:       doc,
+				PageGetter: func() int { return curPage },
+				Host:       vctx.Host,
+				Reg:        vctx.Reg,
 			}, cfg, multiFile)
-			vAct, err := pdfview.RunVisualWithExtras(tty, pdfPath, doc, cfg, multiFile, extras)
+			vAct, err := pdfview.RunVisualAtPage(tty, pdfPath, doc, &curPage, cfg, multiFile, extras)
 			if err != nil {
 				return plugin.ActionOutcome{
 					StatusMsg: "visual PDF error: " + err.Error(),

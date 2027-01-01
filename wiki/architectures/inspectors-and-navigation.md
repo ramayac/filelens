@@ -11,6 +11,8 @@ sources:
   - file: internal/plugin/config.go
   - file: internal/plugin/drawer.go
   - file: internal/plugin/builtins/builtins.go
+  - file: internal/plugin/builtins/ocr_plugin.go
+  - file: internal/ocr/ocr.go
   - file: internal/archive/zip.go
   - file: internal/archive/iso.go
   - file: internal/epub/epub.go
@@ -48,10 +50,10 @@ related:
 
 - **ZIP (`internal/archive/zip.go`)**: Reads the Central Directory in $O(1)$ without extracting to disk. Supports `/` filter, `s` sort, and `Enter` in-memory preview (capped at 100,000 entries and 32 MiB per entry).
 - **ISO 9660 (`internal/archive/iso.go`)**: Reads sector 16 (`CD001`) and walks directory sectors through `io.ReaderAt`. It never loads multi-GB `.iso` files into RAM and guards against directory loops (max depth 32, visited LBA set).
-- **Images (`internal/image/image.go`)**: Decodes PNG, JPEG, GIF, and WebP. Uses Kitty Graphics Protocol (`q=2` quiet mode) on Kitty, Ghostty, and WezTerm, or 24-bit TrueColor half-blocks (`▀`) everywhere else. Emits `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and exit. Press `z` to cycle `fit` (exact aspect ratio via single-axis `r=` or `c=`), `wide` (`c=` only), and `orig` (1:1 native pixels).
+- **Images (`internal/image/image.go`, `internal/ocr/ocr.go`)**: Decodes PNG, JPEG, GIF, and WebP. Uses Kitty Graphics Protocol (`q=2` quiet mode) on Kitty, Ghostty, and WezTerm, or 24-bit TrueColor half-blocks (`▀`) everywhere else. Emits `KittyClearSeq` (`\x1b_Ga=d,d=A,q=2\x1b\\`) on redraw and exit. Press `z` to cycle `fit` (exact aspect ratio via single-axis `r=` or `c=`), `wide` (`c=` only), and `orig` (1:1 native pixels). When the `ocr` plugin is enabled and `picgrep` is on `$PATH` (or `FILELENS_PICGREP`), press `o` to inspect reading-order OCR lines and `@region` spans in the searchable pager, or press `b` to toggle 2px emerald OCR bounding boxes in memory.
 - **Audio (`internal/audio/audio.go`)**: Pure-Go MP3 (ID3v1/v2 + MPEG frame header) and FLAC (`STREAMINFO`, `VORBIS_COMMENT`, `PICTURE`) header parsers. Displays tags, stream properties, and embedded cover art without decoding or playing PCM audio.
 - **EPUB (`internal/epub/epub.go`)**: Zero-dependency pure-Go EPUB reader (`archive/zip` + `encoding/xml`) that parses OPF metadata, spine chapters, and XHTML into Markdown with a Table of Contents, automatic word wrap, and `v` cover art preview.
-- **PDF (`internal/pdf/pdf.go`, `internal/pdf/gopdf/`)**: Vendored pure-Go parser with panic recovery and infinite-loop guards extracts PDF version, Info dictionary tags, and per-page text (capped at 500 pages). When a PDF uses AES encryption or XRef streams, `EnrichFromPoppler` falls back to `pdfinfo` and `pdftotext` automatically (with 10-second subprocess timeouts). When `pdftoppm` or `mutool` is on `$PATH`, pressing `v` renders pages visually through the Kitty / TrueColor image engine with `z` scale modes (`fit`, `wide`, `orig`).
+- **PDF (`internal/pdf/pdf.go`, `internal/pdf/gopdf/`)**: Vendored pure-Go parser with panic recovery and infinite-loop guards extracts PDF version, Info dictionary tags, and per-page text (capped at 500 pages). When a PDF uses AES encryption or XRef streams, `EnrichFromPoppler` falls back to `pdfinfo` and `pdftotext` automatically (with 10-second subprocess timeouts). When `pdftoppm` or `mutool` is on `$PATH`, pressing `v` renders pages visually through the Kitty / TrueColor image engine with `z` scale modes (`fit`, `wide`, `orig`), and pressing `o` (or passing `--ocr`) runs `picgrep` OCR on rendered PDF pages.
 - **CSV / TSV Tables (`internal/lang/csv/csv.go`)**: Opens `.csv` and `.tsv` files as aligned Unicode box-drawing tables (`┌─┬─┐`, `├─┼─┤`, `└─┴─┘`) by default (`--csv-table` / `FILELENS_CSV_TABLE`). Column widths use `rivo/uniseg` for accurate emoji and CJK alignment. Press `t` to toggle raw CSV with rainbow column colors.
 - **BitTorrent (`internal/torrent/torrent.go`)**: Pure-Go Bencode parser (max nesting depth 64, max 100,000 files) that computes the SHA-1 InfoHash and lists trackers and files.
 - **Unified Metadata Mode (`internal/meta/meta.go`)**: `-m` / `--meta` (and `--json`) extracts structured properties and tags across audio, images (JPEG EXIF IFDs and PNG chunks), archives, torrents, and text files.

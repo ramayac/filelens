@@ -13,10 +13,10 @@ Open source code, logs, archives, images, audio tags, PDFs, EPUBs, or directorie
 
 - **File inspectors**:
   - **Archives**: `.zip` and `.iso` (ISO 9660) browsing with in-memory file preview (`Enter`).
-  - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), plus EXIF/PNG metadata (`m`).
+  - **Images**: PNG, JPEG, GIF, and WebP via Kitty Graphics Protocol or 24-bit TrueColor half-blocks (`▀`), EXIF/PNG metadata (`m`), and optional `picgrep` OCR (`o` searchable text, `b` bounding boxes, `--ocr`).
   - **Audio**: MP3 (ID3v1/v2) and FLAC tags, stream properties, and embedded cover art (metadata only, no playback).
   - **EPUB**: Built-in reader with Table of Contents, word wrap, and cover art (`v`).
-  - **PDF**: Built-in text and metadata extraction, plus optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`).
+  - **PDF**: Built-in text and metadata extraction, optional visual page rendering with `pdftoppm` or `mutool` (`v`, `z` to cycle `fit`/`wide`/`orig`), and scanned PDF OCR (`o` / `--ocr`).
   - **BitTorrent & binary**: `.torrent` InfoHash, trackers, and file list; automatic hex + ASCII dump for binary files.
 - **Metadata output (`-m` / `--json`)**: Quick summary for any file type, with JSON output for scripting or `jq`.
 - **Self-upgrade (`--upgrade`)**: Downloads the latest release, verifies SHA-256 `checksums.txt`, prevents downgrades, and replaces the binary atomically.
@@ -48,6 +48,10 @@ brew install poppler
 sudo apt-get install -y --no-install-recommends poppler-utils
 # or: sudo apt-get install -y --no-install-recommends mupdf-tools
 ```
+
+### Optional: Local Image & Scanned PDF OCR (`picgrep`)
+
+When [`picgrep`](https://github.com/sunmodza/picgrep) is on `$PATH` (or set via `FILELENS_PICGREP`), the built-in `ocr` plugin unlocks `o` (searchable OCR text + `@region` span table), `b` (2px emerald bounding-box overlay on images), `fl --ocr --cat image.png` (plain text for pipes), and `fl -m --ocr --json image.png`.
 
 ### Copying Text
 
@@ -81,7 +85,7 @@ Press `P` (`Shift+P`) in any interactive view to open the **Plugins & Mods** dra
 
 Precedence order is `defaults < ~/.config/filelens/config.json < environment variables < CLI flags`:
 
-`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_PLUGINS`, `FILELENS_CONFIG` (`none` disables disk config), `FILELENS_MEM_LIMIT` (MiB, default `512`).
+`NO_COLOR`, `FILELENS_THEME` (`dark`|`light`), `FILELENS_ICONS` (`auto`|`nerd`|`unicode`|`none`), `FILELENS_TABSIZE` (`1-16`), `FILELENS_MOUSE`, `FILELENS_LINE_NUMBERS`, `FILELENS_WRAP`, `FILELENS_BROWSE`, `FILELENS_CSV_TABLE`, `FILELENS_MASK_SECRETS`, `FILELENS_RAW_ANSI`, `FILELENS_OCR`, `FILELENS_PICGREP`, `FILELENS_PLUGINS`, `FILELENS_CONFIG` (`none` disables disk config), `FILELENS_MEM_LIMIT` (MiB, default `512`).
 
 See the [Project Wiki](wiki/index.md) for architecture, runbooks, and [Supported Files](wiki/architectures/supported-files.md).
 
